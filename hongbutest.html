@@ -188,7 +188,7 @@
       }
       /* ❄ 겨울 모드(눈 오는 날): 헤더가 남청~얼음빛으로 바뀌고 눈이 내려 쌓인다 */
       h1 { transition: background 1.2s; }
-      #hbSnowCv { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1; }
+      #hbSnowCv { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none; z-index: 3; }
       h1.hb-winter { background: linear-gradient(135deg, #7a0f1e 0%, #b3202c 50%, #dc4a43 100%); }
       h1.hb-winter::before {
         content: "";
@@ -4126,9 +4126,11 @@
           ctx.beginPath(); ctx.arc(-1, -36, 3, 0, 6.2832); ctx.arc(1, -26, 3, 0, 6.2832); fl("#1f8a4c");
         }
         var ITEMS = [itTree, itSnowman, itGift, itDeer, itCookie, itCane, itSock];
+        var snowR = null, hitT = -1; // 오른쪽 눈사람 위치(그릴 때마다 갱신) / 썰매가 들이받은 시각
         function drawSides(t, cx, emL, emR) {
           var h = (H - 6) * 0.98, sc = h / 68, step = h * 1.3;
           var zones = [[cx + emR + 16, W - 200, 0]];
+          snowR = null;
           ctx.save(); ctx.lineJoin = "round";
           for (var z = 0; z < zones.length; z++) {
             var a = zones[z][0], b = zones[z][1], n = Math.min(4, Math.floor((b - a) / step));
@@ -4137,6 +4139,11 @@
             for (var i = 0; i < n; i++) {
               var idx = (i + zones[z][2]) % ITEMS.length;
               ctx.save(); ctx.translate(a + (i + 0.5) * w, H - 1); ctx.scale(sc, sc); ctx.lineWidth = 1.6 / sc; ctx.strokeStyle = OUTL;
+              if (ITEMS[idx] === itSnowman) { // 썰매가 들이받으면 오른쪽으로 휘청
+                snowR = { x: a + (i + 0.5) * w, sc: sc };
+                var hq = hitT < 0 ? -1 : (t - hitT) / 1000;
+                if (hq >= 0 && hq < 1.8) ctx.rotate(Math.sin(hq * 12) * 0.32 * Math.exp(-hq * 2.2));
+              }
               if (ITEMS[idx] === itGift) itGift(t, 0, i + z); else ITEMS[idx](t, i * 1.3 + z);
               ctx.restore();
             }
@@ -4154,19 +4161,47 @@
         }
         // 🦌🎅 루돌프가 끄는 산타 썰매가 주기적으로 헤더를 가로질러 날아간다(🎄 누르면 바로)
         var slOn = false, slT0 = 0, nextSl = 2500;
+        // 🎭 지나갈 때마다 우연한 사건 하나: 오른쪽 눈사람과 쾅(아야! 하고 휘청 → 다시 날아감) / 선물 떨어뜨림 / 인사만
+        var ev = { k: "none", pg: 0.4 };
+        function pickEv() {
+          var r = Math.random();
+          if (r < 0.85 && snowR) ev = { k: "crash" };
+          else if (r < 0.93) ev = { k: "gift", pg: rnd(0.3, 0.6), v: Math.floor(rnd(0, 4)) };
+          else ev = { k: "none", pg: rnd(0.3, 0.6) };
+        }
+        function bubble(bx, by, txt, fs) {
+          ctx.save(); ctx.font = "bold " + fs + "px sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+          var w = ctx.measureText(txt).width + fs * 1.1, h = fs * 1.6;
+          ctx.fillStyle = "#fff"; ctx.strokeStyle = OUTL; ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          if (ctx.roundRect) ctx.roundRect(bx - w / 2, by - h / 2, w, h, h / 2); else ctx.rect(bx - w / 2, by - h / 2, w, h);
+          ctx.fill(); ctx.stroke();
+          ctx.beginPath(); ctx.moveTo(bx - 4, by + h / 2 - 1); ctx.lineTo(bx + 2, by + h / 2 + 6); ctx.lineTo(bx + 6, by + h / 2 - 1); ctx.closePath(); ctx.fill();
+          ctx.fillStyle = "#c2202c"; ctx.fillText(txt, bx, by + 1);
+          ctx.restore();
+        }
         function drawSleigh(t) {
-          if (!slOn) { if (t >= nextSl) { slOn = true; slT0 = t; } else return; }
+          if (!slOn) { if (t >= nextSl) { slOn = true; slT0 = t; hitT = -1; pickEv(); } else return; }
           var dur = 9500, p = (t - slT0) / dur;
           if (p >= 1) { slOn = false; nextSl = t + 10000; return; }
           var sc = Math.max(1, Math.min(2.6, H / 37));
           var x = -70 * sc + p * (W + 150 * sc), y = H * 0.47 + 4.5 * sc + Math.sin(p * 18) * 3;
+          var ang = 0, hq = -1;
+          if (ev.k === "crash" && snowR) {
+            if (hitT < 0 && x + 20 * sc >= snowR.x - 17 * snowR.sc) hitT = t; // 코가 눈사람 몸통에 닿는 순간
+            if (hitT >= 0) {
+              hq = (t - hitT) / 1000;
+              if (hq < 0.7) x -= 30 * sc * Math.sin(Math.PI * hq / 0.7); // 튕겨 뒤로 물러났다가 다시 전진
+              if (hq < 0.9) ang = Math.sin(hq * 22) * 0.25 * (1 - hq / 0.9);
+            }
+          }
           // 뒤에 흩날리는 금빛 반짝이
           for (var k = 1; k <= 7; k++) {
             ctx.globalAlpha = (1 - k / 8) * 0.8; ctx.fillStyle = "#ffe27a";
             ctx.beginPath(); ctx.arc(x - 48 * sc - k * 11 * sc, y + Math.sin(t / 160 + k) * 5, 1.8 * sc * (1 - k / 10), 0, 6.2832); ctx.fill();
           }
           ctx.globalAlpha = 1;
-          ctx.save(); ctx.translate(x, y); ctx.scale(sc, sc);
+          ctx.save(); ctx.translate(x, y); ctx.rotate(ang); ctx.scale(sc, sc);
           ctx.lineCap = "round";
           // 썰매 줄
           ctx.strokeStyle = "#ffd23f"; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(-8, 1); ctx.lineTo(-22, 1); ctx.stroke();
@@ -4202,13 +4237,40 @@
           ctx.fillStyle = "#ff2a2a"; ctx.beginPath(); ctx.arc(16.2, -7.6, 2.3, 0, 6.2832); ctx.fill();
           ctx.shadowBlur = 0; ctx.shadowColor = "transparent";
           ctx.restore();
+          // ── 사건 장면(썰매 앞에 그린다)
+          var fs = 12 * Math.min(sc, 1.5), by0 = Math.max(fs, y - 26 * sc);
+          function slX(pp) { return -70 * sc + pp * (W + 150 * sc); }
+          if (ev.k === "crash") {
+            if (hq >= 0 && snowR) {
+              if (hq < 1.4) { // 눈사람 머리 위로 빙글빙글 도는 별
+                var hx = snowR.x, hy = H - 1 - 52 * snowR.sc;
+                ctx.fillStyle = "#ffd84a"; ctx.strokeStyle = OUTL; ctx.lineWidth = 1;
+                for (var si = 0; si < 3; si++) { var sa = hq * 7 + si * 2.0944; starPath(hx + Math.cos(sa) * 14 * snowR.sc, hy + Math.sin(sa) * 4 * snowR.sc, 5 * snowR.sc, 2.2 * snowR.sc, 0); ctx.fill(); ctx.stroke(); }
+              }
+              if (hq < 1.5) bubble(x - 28 * sc, by0, "아야!", fs);
+            }
+          } else if (ev.k === "gift" && p >= ev.pg) {
+            var gq = (p - ev.pg) * dur / 1000, gs = 0.3 * sc, gAcc = 150 * sc;
+            var gx0 = slX(ev.pg) - 41 * sc, gy0 = H * 0.47 + 4.5 * sc + Math.sin(ev.pg * 18) * 3 - 4 * sc, gFloor = H - 2;
+            var gqb = Math.sqrt(Math.max(0.01, (gFloor - gy0) / gAcc)), gy, gx = gx0 + Math.min(gq, gqb) * W * 0.12;
+            if (gq < gqb) gy = gy0 + gAcc * gq * gq;
+            else { var g2 = gq - gqb; gy = gFloor - Math.abs(Math.sin(g2 * 7)) * 16 * sc * Math.exp(-g2 * 3.2); }
+            var gal = gq > gqb + 2 ? Math.max(0, 1 - (gq - gqb - 2) / 1.2) : 1;
+            if (gal > 0) {
+              ctx.save(); ctx.globalAlpha = gal; ctx.translate(gx, gy); ctx.scale(gs, gs); ctx.lineWidth = 1.6 / gs; ctx.strokeStyle = OUTL; ctx.lineJoin = "round";
+              itGift(t, 0, ev.v); ctx.restore();
+            }
+            if (gq < 1.4) bubble(x - 28 * sc, by0, "호호호!", fs);
+          } else if (ev.k === "none" && p >= ev.pg && p < ev.pg + 0.14) {
+            bubble(x - 28 * sc, by0, "메리 크리스마스!", fs);
+          }
         }
         function lsGet() { try { return JSON.parse(localStorage.getItem(LS) || "{}"); } catch (_) { return {}; } }
         function lsSet(o) { try { localStorage.setItem(LS, JSON.stringify(o)); } catch (_) {} }
         function seasonKey(d) { return String(d.getMonth() >= 6 ? d.getFullYear() : d.getFullYear() - 1); }
         function resize() {
           dpr = Math.min(window.devicePixelRatio || 1, 2);
-          W = hdr.clientWidth; H = hdr.clientHeight;
+          W = hdr.clientWidth; H = hdr.clientHeight; snowR = null;
           cv.width = W * dpr; cv.height = H * dpr;
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
           var old = pile.slice();
@@ -4236,7 +4298,6 @@
           var dt = Math.min((t - last) / 1000, 0.05); last = t;
           ctx.clearRect(0, 0, W, H);
           drawGreeting(t);
-          drawSleigh(t);
           ctx.fillStyle = "#fff";
           for (var i = 0; i < flakes.length; i++) {
             var f = flakes[i];
@@ -4253,6 +4314,7 @@
           }
           ctx.globalAlpha = 1;
           drawPile();
+          drawSleigh(t); // 산타는 눈·쌓인 눈보다도 맨 앞
           raf = requestAnimationFrame(frame);
         }
         function start() {
@@ -19511,6 +19573,18 @@ const originalBase64 = event.target.result;
         setTimeout(() => { try { location.reload(); } catch (_) {} }, 200);
       }
 
+      // 동기화 안내 배너는 헤더를 덮지 않고 지도 영역 상단 가운데에 둔다(2026-12-01 사용자)
+      function __syncProgressPlace(el) {
+        try {
+          const m = document.getElementById("map");
+          if (!el || !m) return;
+          const r = m.getBoundingClientRect();
+          el.style.top = Math.round(Math.max(r.top, 0) + 12) + "px";
+          el.style.left = Math.round(r.left + r.width / 2) + "px";
+          el.style.maxWidth = Math.max(120, Math.round(r.width - 24)) + "px";
+          el.style.boxSizing = "border-box";
+        } catch (_) {}
+      }
       function __syncProgressShow(msg) {
         if (window.__syncProgressSuppress) {
           // 자동 동기화 경로: 상단 UI 대신 디버그 로그만 남김.
@@ -19526,7 +19600,7 @@ const originalBase64 = event.target.result;
           return;
         }
         const el = document.getElementById("gdriveProgress");
-        if (el) { el.textContent = msg; el.style.display = "block"; }
+        if (el) { el.textContent = msg; __syncProgressPlace(el); el.style.display = "block"; }
       }
       function __syncProgressHide() {
         if (window.__syncProgressSuppress) return;
@@ -22017,6 +22091,7 @@ const originalBase64 = event.target.result;
           if (!el) return;
           const banner = '✅ 메모 자동 업로드 복구 완료';
           el.textContent = banner;
+          __syncProgressPlace(el);
           el.style.display = 'block';
           window.__syncCompletionBannerUntil = Date.now() + 1000;   // 진행 문구가 곧바로 덮지 않게(__syncProgressShow 타임락) — 완료 배너 1초(2026-10-16)
           setTimeout(() => {
@@ -25296,6 +25371,7 @@ const originalBase64 = event.target.result;
                 if (el) {
                   const banner = '✅ 동기화 완료';
                   el.textContent = banner;
+                  __syncProgressPlace(el);
                   el.style.display = 'block';
                   window.__syncCompletionBannerUntil = Date.now() + 1000;   // 완료 배너 1초(2026-10-16 사용자)
                   setTimeout(() => {
