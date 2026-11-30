@@ -8042,6 +8042,7 @@
         // 조회수(칸 대표 고르기용)를 apt.json 과 **동시에** 받는다 (2026-10-05). 예전엔 줌 15 이하에 처음 들어갈 때
         // 받기 시작해 그동안(최대 4초) 단지 마커를 안 그렸다. 139KB 라 5.4MB apt.json 보다 먼저 도착한다.
         try { __aptViewLoad(); } catch (_) {}
+        try { __aptSchoolLoad(); } catch (_) {} // 배정초 표(모달용) — 단지 목록과 동시에 받는다
         try {
           //const response = await fetch("https://your-github-username.github.io/data/apt.json"); // ✅ JSON 파일 사용
           //const response = await fetch("apt.json");
@@ -8265,6 +8266,35 @@
           Math.cos((lat1 * Math.PI) / 180) * Math.cos((lat2 * Math.PI) / 180) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
         const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
         return R * c;
+      }
+
+      // ===== 단지별 배정 초등학교 (2026-11-30) — 루트 aptSchool.json(_tools/_build_apt_school.py 가 생성) =====
+      // 형식 {schools:{학교id:[이름,학생수,학급당]}, apt:{단지id:[학교id,…]}}. 표에 없는 단지는 줄을 숨긴다.
+      function __aptSchoolLoad() {
+        if (window.__aptSchoolP) return window.__aptSchoolP;
+        window.__aptSchoolP = fetchWithETagCache("aptSchool.json")
+          .then((d) => { window.__aptSchool = d; return d; })
+          .catch((e) => { window.__aptSchoolP = null; console.warn("[배정초] 받기 실패:", e?.message || e); return null; });
+        return window.__aptSchoolP;
+      }
+      function __aptSchoolHtml(apartmentId) {
+        const d = window.__aptSchool;
+        const ids = d && d.apt && d.apt[String(apartmentId)];
+        if (!ids || !ids.length) return "";
+        const txt = ids.map((sid) => {
+          const s = d.schools[sid];
+          if (!s) return "";
+          const info = [s[2] ? Math.round(s[2]) : "", s[1] || ""].filter((x) => x !== "").join("/"); // 학급당(반올림)/전체 학생수
+          return escapeHtml(s[0]) + (info ? ` <span style="color:#888">(${info})</span>` : "");
+        }).filter(Boolean).join(" · ");
+        return txt ? `<span style="color:#888">배정초 : </span>${txt}` : "";
+      }
+      // 모달이 먼저 열렸으면 표가 도착한 뒤 그 칸만 채운다
+      function __aptSchoolFill(apartmentId) {
+        __aptSchoolLoad().then(() => {
+          const el = document.getElementById("aptSchoolRow");
+          if (el && String(el.getAttribute("data-id")) === String(apartmentId)) el.innerHTML = __aptSchoolHtml(apartmentId);
+        });
       }
 
       // ===== 검색 쿼리와 매칭된 부분 하이라이트 =====
@@ -12475,12 +12505,20 @@
 				상세 데이터 불러오는 중… (메모는 먼저 표시됩니다)
 			</div>`
       }
-    <div style="display:grid; grid-template-columns:auto auto; gap:2px 16px; margin:6px 0; font-size:13px;">
+    <div style="display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:2px 12px; margin:6px 0; font-size:13px;">
       ${aptInfo?.type ? `<div><span style="color:#888">유형 : </span>${aptInfo.type}</div>` : "<div></div>"}
       <div><span style="color:#888">입주시기 : </span>${apt.입주시기}</div>
       <div><span style="color:#888">총세대수 : </span>${apt.총세대수} <span style="color:#888">(임대 ${leaseInfo})</span></div>
       ${apt.용적률 != null ? `<div><span style="color:#888">용적률 : </span>${apt.용적률}%</div>` : "<div></div>"}
       ${apt.주차대수 != null ? `<div><span style="color:#888">주차대수 : </span>${apt.주차대수}대</div>` : ""}
+      ${(() => {
+        /* 강남역까지 직선거리(2026-11-30) — 서울·경기·인천 단지만, 좌표로 즉석 계산(하버사인, 강남역 좌표는 길찾기 단추와 동일) */
+        if (!aptInfo || !["서울시", "경기도", "인천시"].includes(aptInfo.sidoNm)) return "";
+        const la = Number(aptInfo.lat), ln = Number(aptInfo.lng);
+        if (!isFinite(la) || !isFinite(ln) || !la || !ln) return "";
+        return `<div><span style="color:#888">강남역 직선거리 : </span>${calculateDistance(la, ln, 37.497951, 127.027636).toFixed(1)}km</div>`;
+      })()}
+      <div id="aptSchoolRow" data-id="${apartmentId}" style="grid-column:1 / -1;">${(() => { setTimeout(() => __aptSchoolFill(apartmentId), 0); return __aptSchoolHtml(apartmentId); })()}</div>
     </div>
     <table id="aptTypeTable" style="width: 100%; border-collapse: collapse;">
       <tr>
