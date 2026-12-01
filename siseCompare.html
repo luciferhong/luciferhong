@@ -231,6 +231,10 @@ body.reordering, body.reordering * { cursor: grabbing !important; user-select: n
 .tl-f { display: flex; align-items: center; gap: 6px; padding: 8px 14px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
 .tl-f select { font: inherit; padding: 2px 4px; }
 .tl-f .tl-y { margin-left: auto; }
+.tl-yr { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--line); overflow-x: auto; white-space: nowrap; flex: none; }
+.tl-yr span { font-size: 11px; color: #8a7d68; flex: none; }
+.tl-yr button { font: inherit; font-size: 12px; font-weight: 700; padding: 3px 10px; border: 1px solid var(--line); border-radius: 999px; background: transparent; color: inherit; cursor: pointer; flex: none; }
+.tl-yr button.on { background: #222; color: #fff; }
 .tl .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; padding: 2px; background: var(--bg); }
 .tl .seg button { border: 0; border-radius: 999px; padding: 2px 11px; background: transparent; }
 .tl .seg button.on { background: var(--ink); color: var(--card); }
@@ -1904,7 +1908,7 @@ async function drawTradeList() {
     const [date, a, price, floor, kind, , silv, direct, renew, , cancel, dong] = t, ym = date.slice(0, 7);
     if (ym !== lastYm) {
       const o = byYm.get(ym);
-      body += `<div class="tl-g"><b>${ymTxt(date)}</b><span>${o.S.length ? `매매 ${o.S.length}건 · 평균 ${pr(avg(o.S), 2)}` : ''}${o.S.length && o.J.length ? '<i></i>' : ''}${o.J.length ? `전세 ${o.J.length}건 · 평균 ${pr(avg(o.J), 2)}` : ''}</span></div>`;
+      body += `<div class="tl-g" data-ym="${ym}"><b>${ymTxt(date)}</b><span>${o.S.length ? `매매 ${o.S.length}건 · 평균 ${pr(avg(o.S), 2)}` : ''}${o.S.length && o.J.length ? '<i></i>' : ''}${o.J.length ? `전세 ${o.J.length}건 · 평균 ${pr(avg(o.J), 2)}` : ''}</span></div>`;
       lastYm = ym;
     }
     const chips = [top.has(t) ? '<em class="new">신고가</em>' : '', renew ? '<em>갱신</em>' : '', direct ? '<em>직거래</em>' : '', silv ? '<em>분양권</em>' : '', cancel ? '<em class="cx">취소</em>' : ''].join('');
@@ -1937,6 +1941,7 @@ async function drawTradeList() {
     <div class="tl-f"><span class="seg">${tab(tl.k === 'all', 'data-k="all"', '전체')}${tab(tl.k === 'S', 'data-k="S"', '매매')}${tab(tl.k === 'J', 'data-k="J"', '전세')}</span>
       <select class="tl-ar">${opt('sel', `${TONLY ? '기본' : '고른'} 평형 ${esc(it.ar + '㎡' + (it.tn ? ' ' + it.tn : ''))}`, tl.ar === 'sel')}${opt('', '모든 면적', tl.ar == null)}${arOpts}</select>
       <select class="tl-y">${opt('', '전체 연도', !tl.year)}${years.map(y => opt(y, y + '년', y === tl.year)).join('')}</select></div>
+    ${tl.year ? '' : `<div class="tl-yr"><span>연도 바로가기</span>${[...new Set(shown.map(t => t[0].slice(0, 4)))].map(y => `<button type="button" data-y="${y}">${y}</button>`).join('')}</div>`}
     <div class="tl-b">${body || '<div class="none" style="padding:16px">거래 없음</div>'}<button class="tl-more"></button></div>`;
   const listEl = box.querySelector('.tl-b'), moreEl = box.querySelector('.tl-more');
   const syncMore = () => { moreEl.style.display = pos < shown.length ? '' : 'none'; if (pos < shown.length) moreEl.textContent = `▼ ${shown[pos][0].slice(0, 4)}년 거래 더 보기`; };
@@ -1951,7 +1956,19 @@ async function drawTradeList() {
   box.querySelectorAll('[data-i]').forEach(b => b.onclick = () => { tl.i = +b.dataset.i; tl.ar = 'sel'; tl.t = null; tl.year = ''; drawTradeList(); });
   box.querySelectorAll('[data-k]').forEach(b => b.onclick = () => { tl.k = b.dataset.k; if (TONLY) { try { localStorage.setItem(TL_KIND_KEY, tl.k); } catch (e) {} } drawTradeList(); });
   box.querySelector('.tl-ar').onchange = e => { const [v, k] = e.target.value.split('|'); tl.ar = v === 'sel' ? 'sel' : v === '' ? null : +v; tl.t = k || null; drawTradeList(); };
+  // 연도 바로가기 버튼은 스크롤 위치가 어긋나 폐기(2026-12-02 사용자 "이럴거면 연도 필터는 유지") — 선택 상자 필터 유지
   box.querySelector('.tl-y').onchange = e => { tl.year = e.target.value; drawTradeList(); };
+  // 연도 바로가기(2026-12-02): 필터와 별개로 목록은 그대로 두고 그 해의 가장 최근 달로 스크롤. 안 그린 해면 나올 때까지 더 그린 뒤 이동.
+  //   ⚠ 달 머리(.tl-g)는 sticky 라 위치를 재면 붙은 자리로 나온다(첫 시도가 어긋난 원인) — 머리 다음의 거래 줄(.tl-r) 기준으로 계산한다.
+  box.querySelectorAll('[data-y]').forEach(b => b.onclick = () => {
+    const y = b.dataset.y, q = `.tl-g[data-ym^="${y}"]`;
+    while (pos < shown.length && !listEl.querySelector(q)) loadMore();
+    const g = listEl.querySelector(q), r = g && g.nextElementSibling; if (!r) return;
+    // 목록 끝이 가까우면 스크롤이 끝에서 막혀 그 해 머리까지 못 올라간다 → 아래로 한 화면 이상 채운 뒤 이동
+    while (pos < shown.length && listEl.scrollHeight - (listEl.scrollTop + r.getBoundingClientRect().top - listEl.getBoundingClientRect().top) < listEl.clientHeight + 40) loadMore();
+    listEl.scrollTop +=r.getBoundingClientRect().top - listEl.getBoundingClientRect().top - g.offsetHeight;
+    box.querySelectorAll('[data-y]').forEach(x => x.classList.toggle('on', x === b));
+  });
 }
 document.addEventListener('keydown', e => { if (!TONLY && e.key === 'Escape' && $('#tl').style.display !== 'none') $('#tl').style.display = 'none'; });
 

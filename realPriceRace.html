@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>단지별 상승 순서 · 홍부</title>
-<!-- 단지별 상승 순서(2026-12-01): 시군구 하나 + 전용면적 + 기간 → 단지 위치에 세로 막대가 달마다 자란다.
+<title>상승률 지도 · 홍부</title>
+<!-- 상승률 지도(옛 이름 단지별 상승 순서, 2026-12-02 개명 — 파일명 realPriceRace.html 은 공유 링크 때문에 그대로)(2026-12-01): 시군구 하나 + 전용면적 + 기간 → 단지 위치에 세로 막대가 달마다 자란다.
      막대 = 시작월 대비 지금까지 최고 누적 상승률(%)·상승액(전용 55~64·79~85 대표 평형 매매가 총액, 만원). 시작월 = 0%.
      데이터 = pyeongRace/<시군구5자리>.json (_tools/_build_pyeong_race.py, 2023.01~: 2023-10 까지 네이버 실거래 DB · 이후 국토부, 그 구간 거래 평균. 월·보름(h/)·주(w/) 단위).
      시군구 목록·밴드 이름 = pyeongMap.json. 평당가 지역 지도는 pyeongMap.html (별도 페이지). -->
@@ -18,7 +18,7 @@
   #map { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; }   /* ⚠ 크기 명시 필수 (지도 안 뜸 방지) */
   select { padding: 5px 6px; border: 1px solid #cbbda5; border-radius: 6px; font-size: 12.5px; font-family: inherit; background: #fff; }
   .lb { color: #8a7d68; font-weight: 700; font-size: 11px; }
-  #topbar { position: fixed; z-index: 10010; top: 10px; left: 10px; max-width: calc(100vw - 20px); flex-wrap: wrap; display: flex; gap: 8px; align-items: center; background: #fff;
+  #topbar { position: fixed; z-index: 10012; top: 10px; left: 10px; max-width: calc(100vw - 20px); flex-wrap: wrap; display: flex; gap: 8px; align-items: center; background: #fff;
             padding: 6px 10px; border-radius: 10px; box-shadow: 0 2px 10px rgba(0,0,0,.28); font-size: 13px; }
   #topbar select { font-weight: 700; }
   #topbar a { color: #2d5da7; font-size: 12px; text-decoration: none; font-weight: 700; margin-left: 4px; }
@@ -130,7 +130,8 @@
 <body>
 <div id="map"></div>
 <div id="topbar">
-  <select id="fSido"></select><select id="fSig"></select>
+  <select id="fSido"></select><span id="sigBox" style="position:relative"><button type="button" id="fSigBtn" style="font-weight:700;font-size:13px;padding:4px 8px;border:1px solid #767676;border-radius:4px;background:#fff;cursor:pointer;font-family:inherit"></button>
+    <div id="fSigPanel" style="display:none;position:absolute;top:calc(100% + 4px);left:0;z-index:10300;background:#fff;border-radius:8px;box-shadow:0 2px 12px rgba(0,0,0,.35);padding:6px 8px;max-height:60vh;overflow:auto;min-width:150px"></div></span>
   <span><span class="lb">최소 세대수</span> <input type="number" id="fUnits" min="0" step="10" placeholder="전체" style="width:70px;padding:5px 6px;border:1px solid #cbbda5;border-radius:6px;font-size:12.5px;font-family:inherit"></span>
   <span><span class="lb">상승률</span> <select id="fRate"><option value="-999">전체</option><option value="0-30">30% 미만</option><option value="30">30% 이상</option><option value="50">50% 이상</option><option value="70">70% 이상</option><option value="100">100% 이상</option></select></span>
   <span><span class="lb">상승액</span> <select id="fAmt"><option value="-999999999">전체</option><option value="5000">5천만 이상</option><option value="10000">1억 이상</option><option value="20000">2억 이상</option><option value="30000">3억 이상</option><option value="50000">5억 이상</option><option value="100000">10억 이상</option></select></span>
@@ -201,6 +202,7 @@
 
   const PUB = (location.hostname === "localhost" || location.hostname === "127.0.0.1" ? "http://127.0.0.1:7123" : "https://sise-cloud.luciferhong.com") + "/pub/pyeong";   // 데이터는 git 이 아니라 A1(로컬 시험은 로컬 시세 서버)에서 받는다
   const R = { sig: null, data: null, qs: [], items: [], s: 0, e: 0, q: 0, mx: 20, timer: null, type: lsGet("type", "84"), minU: +lsGet("minU", "0") || 0, rv: lsGet("rv", "-999"), minR: -999, maxR: 1e9, minA: +lsGet("minA", "-999999999"), lf: +lsGet("lf", "1.2") || 1.2, lab: lsGet("lab", "csr").replace(/[^csra]/g, ""), showCar: lsGet("showCar", "1") === "1", kMan: lsGet("kMan", "0") === "1", kV: +lsGet("kV", "1") || 1, gran: ["h", "w"].includes(lsGet("gran", "m")) ? lsGet("gran", "m") : "m", pend: null, cache: new Map(), picks: [], only: false };
+  R.sigs = [];
   try { R.picks = JSON.parse(lsGet("picks", "[]")) || []; R.only = lsGet("only", "0") === "1" && R.picks.length > 0; } catch (e) { R.picks = []; }
   let DATA = null, map = null, sigRows = [];
 
@@ -213,9 +215,18 @@
     const sidos = [...set].sort((a, b) => order.indexOf(a) - order.indexOf(b));
     $("fSido").innerHTML = sidos.map((n) => '<option value="' + esc(n) + '">' + esc(SIDO_SHORT[n] || n) + "</option>").join("");
   }
+  // 시군구는 여러 곳을 고를 수 있다(시도가 달라도 유지) — R.sigs = 고른 시군구 코드 목록(2026-12-02 사용자 지시)
+  const MAXSIG = 3;      // 한 번에 고를 수 있는 시군구 수 — 3곳(2026-12-02 사용자 확정: 5→3으로 줄임, 한 번 풀었다가 3곳 제한 유지로 확정)
   function fillSig() {
-    const sd = $("fSido").value;
-    $("fSig").innerHTML = sigRows.filter((r) => r[4] === sd).sort((a, b) => a[1].localeCompare(b[1], "ko")).map((r) => '<option value="' + r[0] + '">' + esc(r[1]) + "</option>").join("");
+    const sd = $("fSido").value, rows = sigRows.filter((r) => r[4] === sd).sort((a, b) => a[1].localeCompare(b[1], "ko"));
+    $("fSigPanel").innerHTML = '<div style="display:flex;gap:6px;margin-bottom:4px"><button type="button" data-all="1" style="font-size:11px;cursor:pointer">이 시도 전체</button><button type="button" data-all="0" style="font-size:11px;cursor:pointer">해제</button></div>' +
+      rows.map((r) => '<label style="display:block;white-space:nowrap;line-height:1.7;cursor:pointer"><input type="checkbox" value="' + r[0] + '"' + (R.sigs.includes(r[0]) ? " checked" : "") + "> " + esc(r[1]) + "</label>").join("");
+    sigBtn();
+  }
+  function sigBtn() {
+    const nm = (c) => { const r = sigRows.find((x) => x[0] === c); return r ? r[1] : c; };
+    $("fSigBtn").textContent = (R.sigs.length ? nm(R.sigs[0]) + (R.sigs.length > 1 ? " 외 " + (R.sigs.length - 1) : "") : "시군구 선택") + " ▾";
+    $("fSigBtn").title = R.sigs.map(nm).join(", ");
   }
 
   // ── 데이터 ──────────────────────────────────────────────
@@ -402,8 +413,40 @@
   function fit() {
     if (!R.items.length) return;
     let x0 = 999, y0 = 999, x1 = -999, y1 = -999;
-    R.items.forEach((it) => { x0 = Math.min(x0, it.lng); x1 = Math.max(x1, it.lng); y0 = Math.min(y0, it.lat); y1 = Math.max(y1, it.lat); });
-    // 처음 줌은 14레벨 고정(2026-12-01 사용자 지시). 중심은 단지들의 가운데.
+    // 시군구를 여러 곳 골랐을 땐 처음 고른 시군구 한 곳에만 맞춘다(전부 보이게 줌아웃하면 마커가 너무 많아 버벅임, 2026-12-02 사용자 지시)
+    const focus = !(R.only && R.picks.length) && R.focusIds ? R.items.filter((it) => R.focusIds.has(it.id)) : R.items;
+    (focus.length ? focus : R.items).forEach((it) => { x0 = Math.min(x0, it.lng); x1 = Math.max(x1, it.lng); y0 = Math.min(y0, it.lat); y1 = Math.max(y1, it.lat); });
+    // '담은 단지만 보기' 에 둘 이상 담겼으면 담은 단지들이 모두 화면 가운데에 들어오게 줌을 맞춘다(2026-12-02 사용자 지시).
+    //   막대가 위로 솟고 아래엔 이름표·재생 막대가 있어 위·아래 여백을 넉넉히 둔다.
+    //   (fitBounds 는 3D·여백 조합에서 단지가 화면 밖으로 밀려 사라져서, 웹 메르카토르 계산으로 줌과 중심을 직접 구한다)
+    const pickFit = R.only && R.picks.length > 0;
+    if (pickFit && R.items.length > 1 && (x1 > x0 || y1 > y0)) {
+      const W = innerWidth, H = innerHeight, M = { t: 300, r: Math.round(W * 0.3), b: 150, l: Math.round(W * 0.3) };      // 좌우 30%씩 비워 단지들이 가운데 40% 안에 모이게(양 끝에 붙으면 한눈에 안 들어옴, 2026-12-02 사용자 지시)
+      const mx = (lng) => (lng + 180) / 360, my = (lat) => { const s = Math.sin(lat * Math.PI / 180); return 0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI); };
+      const un = (v) => { const n = Math.PI * (1 - 2 * v); return 180 / Math.PI * Math.atan(Math.sinh(n)); };
+      const sx = Math.max(mx(x1) - mx(x0), 1e-9), sy = Math.max(my(y0) - my(y1), 1e-9);      // 줌 0 에서 단지들이 차지하는 폭·높이(세계 = 1)
+      const aw = Math.max(200, W - M.l - M.r), ah = Math.max(200, H - M.t - M.b);
+      let z = Math.floor(Math.log2(Math.min(aw / (512 * sx), ah / (512 * sy))));      // 네이버 지도는 줌 0 에서 세계 폭이 512px(실측: 256 으로 계산하면 단지가 화면 밖으로 나감)
+      z = Math.max(6, Math.min(16, z));
+      const sc = 512 * Math.pow(2, z);
+      // 단지들의 가운데가 '여백을 뺀 영역'의 가운데에 오도록: 그 영역 가운데는 화면 가운데보다 (M.t - M.b)/2 만큼 아래 → 지도 중심은 그만큼 북쪽
+      const cxw = (mx(x0) + mx(x1)) / 2, cyw = (my(y0) + my(y1)) / 2 - ((M.t - M.b) / 2) / sc;
+      map.setZoom(z, false);
+      map.setCenter(new naver.maps.LatLng(un(cyw), cxw * 360 - 180));
+      // 3D 기울기는 열린 뒤 0.5~1초에 걸쳐 적용되고 그때 마커가 위아래로 밀린다 → 기울기가 자리 잡은 뒤 실제 마커 위치를 재서 화면 가운데로 다시 맞춘다
+      const tok = R.fitTok = (R.fitTok || 0) + 1;
+      const recenter = () => {
+        if (tok !== R.fitTok) return;
+        let a = 1e9, b = 1e9, c = -1e9, d = -1e9;
+        R.items.forEach((it) => { if (!it.el || it.el.style.display === "none") return; const r = it.el.getBoundingClientRect(); if (!r.width) return; a = Math.min(a, r.left); b = Math.min(b, r.top); c = Math.max(c, r.right); d = Math.max(d, r.bottom); });
+        if (a > c) return;
+        const dx = (a + c) / 2 - W / 2, dy = (b + d) / 2 - H / 2;
+        if (Math.abs(dx) > 8 || Math.abs(dy) > 8) map.panBy(new naver.maps.Point(dx, dy));
+      };
+      [900, 1600, 2600].forEach((ms) => setTimeout(recenter, ms));
+      return;
+    }
+    // 그 밖엔 처음 줌 14레벨 고정(2026-12-01 사용자 지시). 중심은 단지들의 가운데.
     map.setZoom(14, false);
     map.setCenter(new naver.maps.LatLng((y0 + y1) / 2, (x0 + x1) / 2));
   }
@@ -423,7 +466,12 @@
         d = { qs: base.qs, items };
         const miss = R.picks.filter((p) => !items.some((r) => r[0] === p.id)).map((p) => p.name);
         if (miss.length) msg("전용 55~64·79~85 거래 이력이 없는 단지: " + miss.join(", "), 3500);
-      } else d = await raceLoad(R.sig);
+      } else {
+        const ds = await Promise.all(R.sigs.map((s) => raceLoad(s).catch(() => null))).then((a) => a.filter((x) => x));
+        if (!ds.length) throw new Error("거래 이력 없음");
+        d = { qs: ds[0].qs, items: ds.length === 1 ? ds[0].items : ds.flatMap((x) => x.items) };
+        R.focusIds = new Set(ds[0].items.map((r) => r[0]));      // 처음 고른 시군구의 단지들(지도는 여기에 맞춘다)
+      }
     } catch (e) { clearMarkers(); R.items = []; R.data = null; msg("이 시군구는 단지별 거래 이력이 없습니다 (" + e.message + ")", 2600); return; }
     R.data = d; R.qs = d.qs;
     if (!R.rngInit) {
@@ -437,7 +485,7 @@
     fit();
     if (R.items.length === 1) map.morph(new naver.maps.LatLng(R.items[0].lat, R.items[0].lng), 15, { duration: 300 });
   }
-  function load(sig) { R.sig = sig; lsSet("sig", sig); return refresh(); }
+  function load(sigs) { R.sigs = [].concat(sigs); R.sig = R.sigs[0]; lsSet("sigs", JSON.stringify(R.sigs)); lsSet("sig", R.sig); sigBtn(); return refresh(); }
 
   // ── 단지 검색·담기 ──────────────────────────────────────
   let APTS = null;
@@ -483,8 +531,24 @@
 
   function setType(v) { R.type = v; lsSet("type", v); document.querySelectorAll("#segT button").forEach((b) => b.classList.toggle("on", b.dataset.v === v)); }
   function bind() {
-    $("fSido").onchange = () => { fillSig(); R.only = false; renderPicks(); load($("fSig").value); };   // 시군구를 직접 고르면 시군구 전체 보기로 돌아간다
-    $("fSig").onchange = () => { R.only = false; renderPicks(); load($("fSig").value); };
+    $("fSido").onchange = () => { fillSig(); };      // 시도를 바꾸면 그 시도의 시군구 목록만 바뀐다(이미 고른 곳은 유지)
+    $("fSigBtn").onclick = (e) => { e.stopPropagation(); const p = $("fSigPanel"); p.style.display = p.style.display === "none" ? "block" : "none"; };
+    document.addEventListener("click", (e) => { if (!e.target.closest("#sigBox")) $("fSigPanel").style.display = "none"; });
+    $("fSigPanel").addEventListener("click", (e) => {
+      const b = e.target.closest("button[data-all]"); if (!b) return;
+      const codes = sigRows.filter((r) => r[4] === $("fSido").value).map((r) => r[0]);
+      let n = b.dataset.all === "1" ? [...new Set([...R.sigs, ...codes])] : R.sigs.filter((c) => !codes.includes(c));
+      if (n.length > MAXSIG) { n = n.slice(0, MAXSIG); msg("시군구는 최대 " + MAXSIG + "곳까지 고를 수 있습니다", 2500); }
+      if (!n.length) n = [R.sigs[0] || codes[0]];     // 하나는 꼭 남긴다
+      R.only = false; renderPicks(); load(n); fillSig();
+    });
+    $("fSigPanel").addEventListener("change", (e) => {
+      const cb = e.target; if (!cb.value) return;
+      if (cb.checked && R.sigs.length >= MAXSIG) { cb.checked = false; msg("시군구는 최대 " + MAXSIG + "곳까지 고를 수 있습니다", 2500); return; }
+      let n = cb.checked ? [...R.sigs, cb.value] : R.sigs.filter((c) => c !== cb.value);
+      if (!n.length) { cb.checked = true; return; }     // 하나는 꼭 남긴다
+      R.only = false; renderPicks(); load(n);           // 시군구를 직접 고르면 시군구 전체 보기로 돌아간다
+    });
     bindPick();
     const gUi = () => document.querySelectorAll("#segG button").forEach((b) => b.classList.toggle("on", b.dataset.v === R.gran));
     $("segG").addEventListener("click", (e) => {
@@ -500,7 +564,7 @@
       // 새 단위에서 같은 날짜 범위를 찾아 기간을 이어 간다
       (async () => {
         let qsNew;
-        try { qsNew = (await raceLoad($("fSig").value || R.sig)).qs; } catch (er) { qsNew = null; }
+        try { qsNew = (await raceLoad(R.sig)).qs; } catch (er) { qsNew = null; }
         if (qsNew) try {
           const a = os ? day0(os) : "", z = oe ? day1(oe) : "9";
           let s = qsNew.findIndex((q) => day1(q) >= a); if (s < 0) s = 0;
@@ -696,10 +760,15 @@
       sigRows = d.lv.sig.map((r) => [String(r[0]), cl(r[1]), r[2], r[3], r[4]]);
       setType(["59", "84", "both"].includes(R.type) ? R.type : "both");
       fillSido();
-      const want = lsGet("sig", "11710"), row = sigRows.find((r) => r[0] === want) || sigRows.find((r) => r[0] === "11710") || sigRows[0];
-      $("fSido").value = row[4]; fillSig(); $("fSig").value = row[0];
+      let want = [];
+      try { want = JSON.parse(lsGet("sigs", "[]")) || []; } catch (e) { want = []; }
+      if (!want.length) want = [lsGet("sig", "11710")];
+      want = want.filter((c) => sigRows.some((r) => r[0] === c)).slice(0, MAXSIG);
+      if (!want.length) want = [(sigRows.find((r) => r[0] === "11710") || sigRows[0])[0]];
+      R.sigs = want; R.sig = want[0];
+      $("fSido").value = sigRows.find((r) => r[0] === want[0])[4]; fillSig();
       renderPicks();
-      load(row[0]);
+      load(want);
     }).catch((e) => msg("시군구 목록(pyeongMap.json)을 불러오지 못했습니다: " + e.message));
   }
   boot();
