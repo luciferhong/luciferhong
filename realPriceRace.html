@@ -86,7 +86,7 @@
   .rb .rbv:empty, .cc .cl:empty { display: none; }      /* 표시 항목을 하나도 고르지 않으면 빈 흰 상자도 숨긴다 */
   .rb .rbv .px { font-size: calc(10px * var(--lf, 1)); font-weight: 900; color: #0b3d91; }      /* 시점가 글자 = 시작가와 같은 크기(2026-12-01 사용자 지시) */
   .rb .rbv .st { font-size: calc(10px * var(--lf, 1)); font-weight: 800; color: #7a2fc4; }
-  .rbv .st .sd, .cc .cl .st .sd { margin-left: 2px; font-size: .78em; font-weight: 700; color: #6b6255; }
+  .rbv .st .sd, .cc .cl .st .sd, .rbv .px .sd, .cc .cl .px .sd { margin-left: 2px; font-size: .78em; font-weight: 700; color: #6b6255; }
   .rbv .st .sd.car { color: #b45309; }
   .rb.two .t59 .rbv { left: calc(50% - (11.5px + (var(--bw, 17px) + 1px) / 2)); }
   .rb.two .t84 .rbv { left: calc(50% + (11.5px + (var(--bw, 17px) + 1px) / 2)); }
@@ -332,11 +332,13 @@
   // 막대 위 글자 = 시점가·시작가·상승률·상승액 중 고른 것(하나도 안 골라도 됨 — 막대만 보임)
   // 시작가가 어느 시점 값인지: 기간 안 첫 실거래 달. "2022.03"→"22.03"
   // 월·보름 = "22.03월"(보름이어도 전반·후반은 표기하지 않는다), 주 = "22.03.14주"(그 주 월요일)
+  // 시점가 날짜 = 그 시점(이전)에 실제 거래가 있었던 가장 가까운 달/보름/주(거래가 없어 직전 값을 이어 온 때 언제 거래였는지 보이게, 2026-12-02)
+  const qDate = (i) => { const q = R.qs[i]; if (!q) return ""; return q.replace(/^\d\d/, "").replace(/ (전|후)반$/, "") + (R.gran === "w" ? "주" : "월"); };
   const bDate = (b) => { const q = R.qs[b.car >= 0 ? b.car : b.b0]; if (!q) return ""; const t = q.replace(/^\d\d/, "").replace(/ (전|후)반$/, ""); return t + (R.gran === "w" ? "주" : "월"); };
   // 시작가는 실거래 가격 그대로 보이도록 소수 둘째 자리까지(11.15억이 11.2억으로 반올림돼 없는 가격처럼 보이지 않게). 끝자리 0 은 생략
-  function labHtml(v, base, top, amt, chart, bd, car) {
+  function labHtml(v, base, top, amt, chart, bd, car, pd) {
     const L = R.lab, o = [];
-    if (L.includes("c")) o.push('<span class="px">' + (chart ? "" : "시점 ") + (v / 10000).toFixed(1) + "억</span>");
+    if (L.includes("c")) o.push('<span class="px">' + (chart ? "" : "시점 ") + (v / 10000).toFixed(1) + "억" + (pd ? '<span class="sd">' + pd + "</span>" : "") + "</span>");
     if (L.includes("s")) o.push('<span class="st">' + (chart ? "" : "시작 ") + String(+(base / 10000).toFixed(2)) + "억" + (bd ? '<span class="sd' + (car ? " car" : "") + '">' + bd + "</span>" : "") + "</span>");
     if (L.includes("r")) o.push((top >= 0 ? "+" : "") + Math.trunc(top) + "%");   // 반올림하지 않고 버림 — 29.6% 가 30% 로 보이면 색 구간(0~29%)과 어긋난다
     if (L.includes("a")) o.push(fmtAmt(amt));
@@ -369,10 +371,11 @@
         //   (예: 상도파크자이 84 — 22.4억 뒤 마지막 달이 59㎡ 기반 이월 추정 17.3억으로 떨어져 상승이 사라졌다)
         const sv = s.map((v, i) => (i < b0 ? null : v));
         for (let i = b0 + 1; i < sv.length; i++) if (!real(i)) sv[i] = sv[i - 1];
+        const lr = []; { let last = -1; for (let i = 0; i < sv.length; i++) { if (i >= b0 && real(i)) last = i; lr.push(last); } }      // i 시점 이전 가장 가까운 실거래 구간 번호
         const cm = [], pm = []; let pk = -1e9;
         // 감소는 표현하지 않는다(2026-12-01 사용자 지시): 상승률 = 그때까지 최고 상승률, 0% 아래로는 안 내려간다 → 막대는 자라기만 한다
         for (let i = 0; i < sv.length; i++) { const inr = i >= R.s && i <= R.e && sv[i] != null; if (inr) pk = Math.max(pk, 0, (sv[i] / base - 1) * 100); cm.push(inr ? pk : null); pm.push(inr ? pk : null); }
-        bars.push({ t, p: (row[6] && row[6][t]) || t, s: sv, base, est, car, b0, cm, pm });
+        bars.push({ t, p: (row[6] && row[6][t]) || t, s: sv, base, est, car, b0, cm, pm, lr });
       }
       if (bars.length) R.items.push({ id: row[0], name: row[1], lng: ((R.moved || {})[row[0]] || [])[1] ?? row[2], lat: ((R.moved || {})[row[0]] || [])[0] ?? row[3], units: row[4], bars, mk: null });
     }
@@ -424,7 +427,7 @@
         b.up_el.style.opacity = hu < 1 ? "0" : "";      // 0% 일 때 테두리(2px)·그림자만 남아 얇은 색 띠가 보이지 않게
         b.up_el.style.backgroundColor = rateColor(top);
         b.val.style.bottom = (hT + 2) + "px";
-        b.val.innerHTML = labHtml(v, b.base, top, amt, false, bDate(b), b.car >= 0);   // 맨 위 = 시점가(그 달 기준)
+        b.val.innerHTML = labHtml(v, b.base, top, amt, false, bDate(b), b.car >= 0, qDate(b.lr[q]));   // 맨 위 = 시점가(그 달 기준)
         tip.push("전용 " + b.p + ": 시작 " + (b.base / 10000).toFixed(2) + "억" + " [" + qs[b.b0] + " 첫 실거래]" + " → " + (b.base * (1 + top / 100) / 10000).toFixed(2) + "억 (" + (top >= 0 ? "+" : "") + top.toFixed(1) + "% · " + fmtAmt(amt) + ") · 현재 " + (v / 10000).toFixed(2) + "억");
       }
       it.el.style.display = it.bars.every((b) => b.base_el.parentNode.parentNode.style.display === "none") ? "none" : "";
@@ -663,7 +666,7 @@
       let v = b.s[i], top = peak ? b.pm[i] : b.cm[i];
       if (peak && top != null) v = Math.round(b.base * (1 + top / 100));
       if (v == null || top == null || top < R.minR || top >= R.maxR || Math.round(b.base * top / 100) < R.minA) return null;
-      return { t: b.t, v, top, base: b.base, car: b.car, est: b.est, bd: bDate(b), amt: Math.round(b.base * top / 100), tot: b.base * (1 + top / 100) };
+      return { t: b.t, v, top, base: b.base, car: b.car, est: b.est, bd: bDate(b), pd: peak ? "" : qDate(b.lr[i]), amt: Math.round(b.base * top / 100), tot: b.base * (1 + top / 100) };
     });
   }
   function renderChart() {
@@ -700,7 +703,7 @@
         const hb = Y(Math.min(x.base, ht(x))), hu = Math.max(0, Y(ht(x)) - hb);
         const tg = x.car >= 0 ? '<div class="tg">이월 ' + R.qs[x.car].replace(/^\d\d/, "").replace(/ (전|후)반$/, "") + "</div>" : x.est ? '<div class="tg">추정</div>' : "";      // 시작가가 이월(마지막 거래)·추정이면 표시
         bars += '<div class="bb" style="left:' + left + 'px"' + (x.car >= 0 ? ' title="시작가 이월: ' + R.qs[x.car] + ' 마지막 거래"' : "") + '><i class="cb' + (x.car >= 0 ? " car" : x.est ? " est" : "") + '" style="height:' + hb + 'px"></i><i class="cu" style="bottom:' + hb + 'px;height:' + hu + 'px;background:' + rateColor(x.top) + (hu < 1 ? ";display:none" : "") + '"></i>' +
-          '<div class="cl" style="bottom:' + (hb + hu + 3) + 'px">' + labHtml(x.v, x.base, x.top, x.amt, true, x.car >= 0 ? "" : x.bd, false) + tg + "</div>" +
+          '<div class="cl" style="bottom:' + (hb + hu + 3) + 'px">' + labHtml(x.v, x.base, x.top, x.amt, true, x.car >= 0 ? "" : x.bd, false, x.pd) + tg + "</div>" +
           '<div style="position:absolute;top:100%;left:0;right:0;text-align:center;font-size:9px;font-weight:900;color:#5b5144">' + b.p + "</div></div>";
       });
       html += '<div class="cc" style="left:' + (k * colW + 8) + 'px;width:' + colW + 'px"><div class="bars" style="bottom:100px;height:' + area + 'px">' + bars + '</div><div class="nm" style="top:' + (area + 14) + 'px;left:' + (colW / 2 - 4) + 'px">' + esc(it.name) + "</div></div>";
