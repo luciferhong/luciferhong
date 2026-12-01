@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>시세지도 ver3 (3D 샘플)</title>
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<script src="https://unpkg.com/deck.gl@9.0.38/dist.min.js"></script>
+<style>
+  html, body { margin: 0; height: 100%; font-family: "Malgun Gothic", sans-serif; }
+  #map { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; }
+  .box { position: fixed; z-index: 10; background: rgba(255,255,255,.93); border-radius: 10px; box-shadow: 0 2px 10px rgba(0,0,0,.25); padding: 8px 12px; font-size: 13px; }
+  #top { top: 10px; left: 10px; font-weight: 800; }
+  #top small { font-weight: 400; color: #666; display: block; margin-top: 2px; }
+  #ctl { left: 50%; bottom: 14px; transform: translateX(-50%); width: min(720px, 94vw); box-sizing: border-box; display: flex; gap: 8px; align-items: center; }
+  #ctl input[type=range] { flex: 1; }
+  #lab { font-weight: 900; min-width: 62px; text-align: center; }
+  button, select { font: inherit; padding: 4px 9px; border: 1px solid #bbb; border-radius: 6px; background: #fff; cursor: pointer; }
+  #leg { right: 10px; top: 10px; font-size: 12px; }
+  #leg .bar { width: 150px; height: 10px; border-radius: 5px; background: linear-gradient(90deg,#2b6cd9,#bcd3ee,#ffe27a,#ff8a3d,#d4122e); margin: 4px 0 2px; }
+  #leg .tk { display: flex; justify-content: space-between; color: #555; }
+  #msg { top: 50%; left: 50%; transform: translate(-50%,-50%); font-weight: 800; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="top" class="box">시세지도 ver3 · 3D 샘플
+  <small>높이 = 그 시점 매매가 · 색 = 기준(2023.01) 대비 상승률 · 우클릭 드래그로 회전</small></div>
+<div id="leg" class="box">상승률<div class="bar"></div><div class="tk"><span>-10%</span><span>+20%</span><span>+60%</span></div>
+  <div style="margin-top:6px">평형 <select id="py"><option value="84">84㎡</option><option value="59">59㎡</option></select></div></div>
+<div id="ctl" class="box"><button id="play">▶</button><input id="sl" type="range" min="0" max="0" value="0"><span id="lab"></span>
+  <select id="spd"><option value="700">느리게</option><option value="350" selected>보통</option><option value="150">빠르게</option></select></div>
+<div id="msg" class="box">불러오는 중…</div>
+<script>
+(function () {
+  const API = "https://sise-cloud.luciferhong.com/pub/pyeong?f=";
+  const GU = ["11680", "11650", "11710", "11170", "11200", "11440", "11740", "11470", "11590", "11560"];   // 강남·서초·송파·용산·성동·마포·강동·양천·동작·영등포
+  const BASE_LAB = "2023.01";
+  const $ = id => document.getElementById(id);
+  let qs = [], rows = [], T = 0, baseIdx = 0, pyKey = "84", timer = null;
+
+  const map = new maplibregl.Map({
+    container: "map", style: "https://tiles.openfreemap.org/styles/liberty",
+    center: [127.03, 37.5], zoom: 11.3, pitch: 62, bearing: -18, maxPitch: 80
+  });
+  const overlay = new deck.MapboxOverlay({ interleaved: false, layers: [] });
+  map.addControl(overlay);
+  map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "right");
+
+  function color(r) {                       // 상승률 → 색
+    const st = [[-0.1, [43,108,217]], [0.0, [188,211,238]], [0.2, [255,226,122]], [0.4, [255,138,61]], [0.6, [212,18,46]]];
+    if (r <= st[0][0]) return st[0][1].concat(235);
+    for (let i = 1; i < st.length; i++) if (r <= st[i][0]) {
+      const a = st[i-1], b = st[i], t = (r - a[0]) / (b[0] - a[0]);
+      return a[1].map((v, k) => Math.round(v + (b[1][k] - v) * t)).concat(235);
+    }
+    return st[st.length-1][1].concat(235);
+  }
+  function val(d, t) { const a = d.s; return a ? a[t] : null; }
+
+  function render() {
+    $("lab").textContent = qs[T];
+    $("sl").value = T;
+    const data = rows.filter(d => d.s && val(d, T) != null && d.base);
+    overlay.setProps({
+      layers: [new deck.ColumnLayer({
+        id: "cols", data, diskResolution: 14, radius: 55, extruded: true, pickable: true, coverage: 0.9,
+        getPosition: d => d.p,
+        getElevation: d => val(d, T) / 10000 * 55,                      // 억 × 55m  (20억 → 1.1km)
+        getFillColor: d => color(val(d, T) / d.base - 1),
+        material: { ambient: 0.55, diffuse: 0.7, shininess: 28 },
+        transitions: { getElevation: 260, getFillColor: 260 },
+        updateTriggers: { getElevation: [T, pyKey], getFillColor: [T, pyKey] }
+      })],
+      getTooltip: ({ object }) => object && {
+        html: "<b>" + object.n + "</b><br>" + pyKey + "㎡ · " + (val(object, T) / 10000).toFixed(2) + "억<br>2023.01 대비 " +
+              ((val(object, T) / object.base - 1) * 100).toFixed(1) + "% · " + object.h.toLocaleString() + "세대",
+        style: { fontSize: "13px", background: "rgba(20,20,30,.9)", color: "#fff", borderRadius: "6px", padding: "6px 9px" }
+      }
+    });
+  }
+
+  function prep() {                          // 평형별 시계열·기준가 정리
+    rows.forEach(d => {
+      d.s = d.raw[pyKey] || null;
+      if (!d.s) { d.base = null; return; }
+      let b = d.s[baseIdx];
+      if (b == null) { for (let i = baseIdx; i < d.s.length; i++) if (d.s[i] != null) { b = d.s[i]; break; } }
+      d.base = b;
+    });
+  }
+
+  async function load() {
+    const res = await Promise.all(GU.map(g => fetch(API + g).then(r => r.json()).catch(() => null)));
+    res.forEach(j => {
+      if (!j) return;
+      if (!qs.length) qs = j.qs;
+      j.items.forEach(r => rows.push({ id: r[0], n: r[1], p: [r[2], r[3]], h: r[4], raw: r[5] }));
+    });
+    baseIdx = Math.max(0, qs.indexOf(BASE_LAB));
+    T = qs.length - 1;
+    $("sl").max = qs.length - 1; $("sl").min = baseIdx;
+    prep(); render();
+    $("msg").style.display = "none";
+  }
+
+  $("sl").oninput = e => { T = +e.target.value; render(); };
+  $("py").onchange = e => { pyKey = e.target.value; prep(); render(); };
+  function stop() { clearInterval(timer); timer = null; $("play").textContent = "▶"; }
+  $("play").onclick = () => {
+    if (timer) return stop();
+    if (T >= qs.length - 1) T = baseIdx;
+    $("play").textContent = "⏸";
+    const go = () => { if (T >= qs.length - 1) return stop(); T++; render(); };
+    const spd = +$("spd").value; timer = setInterval(go, spd);
+  };
+  $("spd").onchange = () => { if (timer) { stop(); $("play").click(); } };
+
+  map.on("load", () => load().catch(e => { $("msg").textContent = "데이터 불러오기 실패: " + e.message; }));
+})();
+</script>
+</body>
+</html>
