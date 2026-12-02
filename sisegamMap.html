@@ -75,7 +75,7 @@
   .pin .tag .sub { display: block; font-size: 11px; opacity: .88; }
   .pin .tag .nm { display: block; font-size: 14px; font-weight: 800; }
   .pin .tag .detail { display: block; font-size: 12px; }
-  .pin .tag .price { display: inline-block; margin-left: 6px; vertical-align: baseline; font-size: 17px; font-weight: 900; color: #ffec99; }
+  .pin .tag .price { display: block; font-size: 17px; font-weight: 900; color: #ffec99; }
   .pin.hover .tag { transform: scale(1.08); }
   .pin.correct { --c: #2b8a3e; }
   .pin.correct .tag { border-color: #ffd43b; box-shadow: 0 0 0 4px rgba(43,138,62,.4), 0 6px 18px rgba(0,0,0,.45); }
@@ -108,7 +108,7 @@
     .pin .tag .sub { font-size: 9px; }
     .pin .tag .nm { font-size: 11px; }
     .pin .tag .detail { font-size: 10px; }
-    .pin .tag .price { font-size: 13px; margin-left: 4px; }
+    .pin .tag .price { font-size: 13px; }
     .pin.correct .tag .num::after, .pin.wrong .tag .num::after { font-size: 13px; }
   }
 </style>
@@ -193,19 +193,20 @@ async function load() {
     ]);
     const pos = new Map(aptList.filter(a => a.lat && a.lng).map(a => [String(a.id), [a.lat, a.lng]]));
     apartments = tsv.trim().split("\n").map(line => {
-      const [date, city, region, name, category, price, id] = line.split("\t");
+      const [date, city, region, name, category, price, id, moveIn, hh] = line.split("\t");
       const p = pos.get((id || "").trim());
       if (!p) return null;
       const m = name.match(/(\d+)㎡/);
       return {
         date, city, region, name, id: id.trim(), lat: p[0], lng: p[1],
+        moveIn: (moveIn || "").trim(), hh: parseInt(hh, 10) || 0,
         category: parseFloat(category), price: parseFloat(price),
         area: m ? parseInt(m[1], 10) : null,
         short: name.startsWith(region + " ") ? name.slice(region.length + 1) : name,
       };
     }).filter(Boolean);
-    // 20평대는 전용 59만, 30평대는 79~85
-    apartments = apartments.filter(a => a.area === 59 || (a.area >= 79 && a.area <= 85));
+    // 지역 구분 없이 300세대 이상. 20평대는 전용 59만, 30평대는 79~85
+    apartments = apartments.filter(a => a.hh >= 300 && (a.area === 59 || (a.area >= 79 && a.area <= 85)));
     if (!apartments.length) throw new Error("좌표가 연결된 단지가 없음");
     const sudo = c => c === "서울시" || c === "경기도";
     const fmt = d => d && d.length === 8 ? `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}` : "-";
@@ -311,6 +312,8 @@ function makeQuestion() {
   return null;
 }
 
+// "20.11 300^ " — 입주 연.월과 단지 세대수
+const info = a => [a.moveIn.replace(/^\d\d(?=\d\d)/, ""), a.hh ? a.hh + "^" : ""].filter(Boolean).join(" ");
 function nameParts(a) {
   const m = a.short.match(/^(\S+)\s+(.*?)\s+(\d+㎡.*)$/);
   return m ? { dong: m[1], name: m[2], spec: m[3] } : { dong: "", name: a.short, spec: "" };
@@ -336,8 +339,9 @@ function drawRound(q) {
     const tag = el.querySelector(".tag");
     const part = nameParts(o.apt);
     const body = document.createElement("div");
-    // 첫 줄 시군구 읍면동, 둘째 줄 단지명, 셋째 줄 전용면적/구조 + (답 공개 때) 가격
-    const detail = span("detail", part.spec);
+    // 시군구 읍면동 / 단지명 / 입주·세대수·전용면적/구조 / (답 공개 때) 가격
+    const spec = `${info(o.apt)} ${part.spec}`.trim();
+    const detail = span("detail", spec);
     body.append(span("sub", `${o.apt.region} ${part.dong}`), span("nm", part.name), detail);
     tag.append(span("num", i + 1), body);
     const marker = new naver.maps.Marker({
@@ -347,7 +351,7 @@ function drawRound(q) {
     const card = document.createElement("div");
     card.className = "option c" + i;
     const text = document.createElement("div");
-    text.append(span("sub", `${o.apt.region} ${part.dong}`), span("nm", part.name), span("sub", part.spec));
+    text.append(span("sub", `${o.apt.region} ${part.dong}`), span("nm", part.name), span("sub", spec));
     card.append(span("no", i + 1), text);
     optionsBox.append(card);
     const item = { ...o, marker, el, tag, body, detail, card, text, no: i };
