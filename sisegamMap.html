@@ -54,15 +54,18 @@
   #nextButton, #continueButton { padding: 12px; font-size: 15px; }
   .hidden { display: none !important; }
   /* 10문제 결과 창: 항상 맨 위 */
-  #summary { position: fixed; inset: 0; z-index: 2000000; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(0,0,0,.5); box-sizing: border-box; }
-  #summaryBox { width: 100%; max-width: 340px; background: #fff; border-radius: 20px; padding: 24px 20px 18px; display: flex; flex-direction: column; gap: 12px; text-align: center; box-shadow: 0 12px 40px rgba(0,0,0,.4); }
+  #summary, #intro { position: fixed; inset: 0; z-index: 2000000; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(0,0,0,.5); box-sizing: border-box; }
+  #summaryBox, #introBox { width: 100%; max-width: 340px; background: #fff; border-radius: 20px; padding: 24px 20px 18px; display: flex; flex-direction: column; gap: 12px; text-align: center; box-shadow: 0 12px 40px rgba(0,0,0,.4); }
   #sumTitle { margin: 0; font-size: 15px; color: #868e96; font-weight: bold; }
   #sumScore { margin: 0; font-size: 44px; font-weight: 900; color: #e8590c; line-height: 1.1; }
   #sumMsg { margin: 0; font-size: 15px; font-weight: bold; }
   #sumMarks { display: grid; grid-template-columns: repeat(5, 34px); gap: 8px; justify-content: center; }
   #sumMarks span { width: 34px; height: 34px; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: #fff; font-weight: 900; background: #adb5bd; }
   #sumMarks span.ok { background: #2b8a3e; }
-  #summaryBox button { padding: 12px; font-size: 15px; }
+  #summaryBox button, #introBox button { padding: 12px; font-size: 15px; }
+  #introGoal { margin: 0; font-size: 22px; font-weight: 900; line-height: 1.4; word-break: keep-all; }
+  #introGoal em { font-style: normal; color: #e8590c; }
+  #introRules { margin: 0; padding: 12px 14px; list-style: none; background: #f1f3f5; border-radius: 12px; font-size: 13px; line-height: 1.9; text-align: left; word-break: keep-all; }
   #options { display: none !important; }  /* 보기 목록은 숨기고 지도 이름표로만 고른다 */
 
   /* 지도 마커: 문제 번호별 색 말풍선 */
@@ -119,7 +122,7 @@
 <div class="panel" id="side">
   <h1><img src="gam.png" alt="감"> 왔어? 값 봤어?</h1>
   <p id="date">데이터를 불러오는 중…</p>
-  <p id="guide">30초 안에 다른 금액대의 아파트를 찾아 지도에서 누르세요. 한 판은 10문제입니다.</p>
+  <p id="guide">30초 안에 가격대가 다른 아파트 1곳을 찾아 지도에서 누르세요. 한 판은 10문제입니다.</p>
   <div class="row" id="areaRow">
     <label><input type="radio" name="areaFilter" value="20" checked><span>20평대</span></label>
     <label><input type="radio" name="areaFilter" value="30"><span>30평대</span></label>
@@ -136,6 +139,19 @@
   <button id="nextButton" class="primary hidden">다음</button>
   <button id="continueButton" class="primary hidden">이어서 하기</button>
   <div id="filters"></div>
+</div>
+
+<div id="intro" class="hidden">
+  <div id="introBox">
+    <p id="introGoal">4곳 중 <em>가격대가 다른 1곳</em>을<br>골라주세요</p>
+    <ul id="introRules">
+      <li>3곳은 비슷한 가격, 1곳은 약 1.5~2억 차이</li>
+      <li>지도의 이름표를 누르면 선택</li>
+      <li>문제당 30초 · 기회 2번</li>
+      <li>한 판은 10문제</li>
+    </ul>
+    <button id="introStart" class="primary">시작하기</button>
+  </div>
 </div>
 
 <div id="summary" class="hidden">
@@ -168,6 +184,7 @@ const SISE_API_BASE = "https://sise-cloud.luciferhong.com";
 const $ = id => document.getElementById(id);
 const side = $("side"), filtersBox = $("filters"), optionsBox = $("options"), resultEl = $("result");
 const maxAttempts = 2;
+const ASK = "가격대가 다른 1곳을 누르세요";
 const SET_SIZE = 10;                      // 한 판의 문제 수
 let asked = 0, score = 0, setKey = "";    // 이번 판에 낸 문제 수, 맞힌 수, 출제 조건
 let marks = [];                           // 이번 판의 문제별 정답 여부
@@ -186,6 +203,16 @@ window.addEventListener("resize", () => { fitSize(); layoutTags(); });
 naver.maps.Event.addListener(map, "idle", () => layoutTags());
 
 // ── 데이터 ────────────────────────────────────────────────
+const METRO = new Set(["부산시", "대구시", "인천시", "광주시", "대전시", "울산시"]);
+// 출제 대상(가격은 만원). 모두 300세대 이상
+//  서울·경기: 전용 59, 79~85 / 광역시: 59는 3억 이상, 79~85는 4억 이상 / 그 외: 84만, 3억 이상
+function isPlayable(a) {
+  if (a.hh < 300) return false;
+  const small = a.area === 59, mid = a.area >= 79 && a.area <= 85;
+  if (a.city === "서울시" || a.city === "경기도") return small || mid;
+  if (METRO.has(a.city)) return (small && a.price >= 30000) || (mid && a.price >= 40000);
+  return a.area === 84 && a.price >= 30000;
+}
 async function load() {
   try {
     const [tsv, aptList] = await Promise.all([
@@ -206,8 +233,7 @@ async function load() {
         short: name.startsWith(region + " ") ? name.slice(region.length + 1) : name,
       };
     }).filter(Boolean);
-    // 지역 구분 없이 300세대 이상. 20평대는 전용 59만, 30평대는 79~85
-    apartments = apartments.filter(a => a.hh >= 300 && (a.area === 59 || (a.area >= 79 && a.area <= 85)));
+    apartments = apartments.filter(isPlayable);
     if (!apartments.length) throw new Error("좌표가 연결된 단지가 없음");
     const latest = apartments.reduce((d, a) => a.date > d ? a.date : d, "");
     $("date").textContent = `데이터 기준일자 : ${latest.replace(/^(\d{4})(\d\d)(\d\d)$/, "$1-$2-$3")}`;
@@ -490,14 +516,14 @@ function showTime() {
 function nextQuestion() {
   clearInterval(interval);
   const q = makeQuestion();
-  resultEl.textContent = "";
+  resultEl.textContent = ASK;
   $("nextButton").classList.add("hidden");
   $("continueButton").classList.add("hidden");
   $("summary").classList.add("hidden");
   if (!q) {
     clearRound();
     answered = true;
-    resultEl.textContent = "선택한 지역에 문제를 만들 단지가 부족합니다. 지역을 더 선택하세요.";
+    resultEl.textContent = "선택한 지역에 문제를 만들 단지가 부족합니다. 지역을 더 선택하세요. (중소도시는 30평대·혼합에서만 나옵니다)";
     filtersBox.classList.remove("hidden");
     $("pauseButton").classList.add("hidden");
     side.classList.remove("playing");
@@ -534,7 +560,16 @@ function start(keepQueue) {
   side.classList.add("playing");
   side.classList.remove("editing");
   $("startButton").textContent = "처음부터";
-  nextQuestion();
+  if (keepQueue === true) nextQuestion(); else showIntro();
+}
+// 처음 시작할 때는 무엇을 고르는지 먼저 알려주고, 확인한 뒤에 시간이 간다
+function showIntro() {
+  clearInterval(interval);
+  clearRound();
+  answered = true;
+  resultEl.textContent = ASK;
+  ["clock", "pauseButton", "nextButton", "continueButton", "summary"].forEach(id => $(id).classList.add("hidden"));
+  $("intro").classList.remove("hidden");
 }
 function showSummary() {
   clearInterval(interval);
@@ -552,6 +587,7 @@ function showSummary() {
 }
 
 $("startButton").onclick = () => start(false);
+$("introStart").onclick = () => { $("intro").classList.add("hidden"); nextQuestion(); };
 $("continueButton").onclick = () => start(true);
 $("sumContinue").onclick = () => start(true);
 $("sumRestart").onclick = () => start(false);
