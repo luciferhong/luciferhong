@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex, nofollow">
+<meta name="Yeti" content="noindex, nofollow">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="icon" href="gam.png" type="image/png">
+<title>가격감 잡기 · 지도</title>
+<script src="https://oapi.map.naver.com/openapi/v3/maps.js?ncpKeyId=9t8y33hyq8"></script>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; font-family: "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif; -webkit-tap-highlight-color: transparent; }
+  #map { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; }  /* 크기 명시 필수 */
+  .panel { position: fixed; z-index: 10000; background: #fff; border-radius: 16px; box-shadow: 0 4px 22px rgba(0,0,0,.28); box-sizing: border-box; }
+  #side { top: 10px; left: 10px; max-height: calc(100vh - 40px); width: 340px; display: flex; flex-direction: column; padding: 14px; gap: 9px; overflow: auto; overscroll-behavior: contain; }
+  #side > * { flex: none; }
+  h1 { margin: 0; font-size: 20px; display: flex; align-items: center; gap: 6px; }
+  h1 img { width: 32px; height: 32px; }
+  #date, #guide { margin: 0; font-size: 12px; color: #666; }
+  .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  #areaRow label { cursor: pointer; font-size: 13px; }
+  #areaRow input { position: absolute; opacity: 0; pointer-events: none; }
+  #areaRow span { display: block; padding: 7px 14px; border-radius: 20px; background: #f1f3f5; font-weight: bold; color: #495057; }
+  #areaRow input:checked + span { background: #212529; color: #fff; }
+  #areaRow input:focus-visible + span { outline: 2px solid #e8590c; }
+  button { padding: 8px 12px; border: 0; border-radius: 10px; background: #f1f3f5; color: #343a40; cursor: pointer; font-family: inherit; font-size: 13px; font-weight: bold; touch-action: manipulation; }
+  button.primary { background: #e8590c; color: #fff; }
+  button:disabled { opacity: .4; cursor: default; }
+  #clock { position: relative; height: 24px; border-radius: 12px; background: #f1f3f5; overflow: hidden; }
+  #clockFill { position: absolute; left: 0; top: 0; bottom: 0; width: 100%; background: #40c057; transition: width 1s linear, background-color .3s; }
+  #clock.low #clockFill { background: #fa5252; }
+  #timer { position: relative; display: block; text-align: center; font-weight: bold; font-size: 14px; line-height: 24px; }
+  #filters { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+  #filters summary { cursor: pointer; font-weight: bold; padding: 7px 0; border-bottom: 1px solid #f1f3f5; }
+  #filters input { width: 16px; height: 16px; vertical-align: -3px; accent-color: #e8590c; }
+  #filters .regions { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 6px; padding: 4px 0 6px 12px; }
+  #filters label { cursor: pointer; padding: 4px 0; }
+  #options { display: flex; flex-direction: column; gap: 7px; }
+  #options:empty { display: none; }
+  .c0 { --c: #1c7ed6; } .c1 { --c: #7048e8; } .c2 { --c: #e8590c; } .c3 { --c: #d6336c; }
+  .option { display: flex; gap: 9px; align-items: center; border: 2px solid var(--c); border-left-width: 8px; border-radius: 12px; padding: 8px 9px; cursor: pointer; font-size: 13px; background: #fff; line-height: 1.35; }
+  .option.hover { background: #f1f3f5; }
+  .option .no { flex: none; width: 26px; height: 26px; border-radius: 50%; background: var(--c); color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 14px; }
+  .option .sub { display: block; font-size: 11px; color: #868e96; }
+  .option .nm { display: block; font-weight: bold; }
+  .option .price { display: block; font-weight: 800; font-size: 15px; color: var(--c); }
+  .option.correct { --c: #2b8a3e; background: #d3f9d8; }
+  .option.wrong { --c: #868e96; background: #f1f3f5; opacity: .75; }
+  .option.correct .no::after, .option.wrong .no::after { font-size: 15px; }
+  .option.correct .no { font-size: 0; } .option.correct .no::after { content: "✔"; }
+  .option.wrong .no { font-size: 0; } .option.wrong .no::after { content: "✕"; }
+  #result { margin: 0; font-size: 15px; font-weight: 800; text-align: center; }
+  #result:empty { display: none; }
+  #nextButton { padding: 12px; font-size: 15px; }
+  .hidden { display: none !important; }
+  #options { display: none !important; }  /* 보기 목록은 숨기고 지도 이름표로만 고른다 */
+
+  /* 지도 마커: 문제 번호별 색 말풍선 */
+  .pin { position: relative; width: 0; height: 0; }
+  .pin svg { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+  .pin line { stroke: var(--c); stroke-width: 3.5; stroke-linecap: round; }
+  .pin .dot { position: absolute; left: -9px; top: -9px; width: 18px; height: 18px; border-radius: 50%; background: var(--c); border: 3px solid #fff; box-sizing: border-box; box-shadow: 0 1px 6px rgba(0,0,0,.55); }
+  .pin .dot::before { content: ""; position: absolute; inset: -8px; border-radius: 50%; border: 3px solid var(--c); animation: pulse 1.5s ease-out infinite; }
+  @keyframes pulse { 0% { transform: scale(.45); opacity: 1; } 100% { transform: scale(1.5); opacity: 0; } }
+  .pin .tag { position: absolute; display: flex; align-items: center; gap: 8px; width: max-content; max-width: 280px; word-break: keep-all; overflow-wrap: anywhere; background: var(--c); color: #fff; border: 3px solid #fff; border-radius: 14px; padding: 7px 12px 7px 8px; line-height: 1.3; cursor: pointer; box-shadow: 0 5px 16px rgba(0,0,0,.42); box-sizing: border-box; transition: transform .12s; }
+  .pin .tag .num { flex: none; width: 28px; height: 28px; border-radius: 50%; background: #fff; color: var(--c); display: flex; align-items: center; justify-content: center; font-size: 17px; font-weight: 900; }
+  .pin .tag .sub { display: block; font-size: 11px; opacity: .88; }
+  .pin .tag .nm { display: block; font-size: 14px; font-weight: 800; }
+  .pin .tag .price { display: block; font-size: 17px; font-weight: 900; color: #ffec99; }
+  .pin.hover .tag { transform: scale(1.08); }
+  .pin.correct { --c: #2b8a3e; }
+  .pin.correct .tag { border-color: #ffd43b; box-shadow: 0 0 0 4px rgba(43,138,62,.4), 0 6px 18px rgba(0,0,0,.45); }
+  .pin.wrong { --c: #868e96; }
+  .pin.correct .tag .num, .pin.wrong .tag .num { font-size: 0; }
+  .pin.correct .tag .num::after { content: "✔"; font-size: 17px; }
+  .pin.wrong .tag .num::after { content: "✕"; font-size: 17px; }
+  @media (prefers-reduced-motion: reduce) { .pin .dot::before { animation: none; opacity: 0; } }
+
+  /* 휴대폰: 아래쪽 시트 + 2×2 카드 */
+  @media (max-width: 700px) {
+    #side { top: auto; left: 0; right: 0; bottom: 0; width: auto; max-height: 62vh; max-height: 62dvh; border-radius: 18px 18px 0 0; padding: 10px 10px calc(10px + env(safe-area-inset-bottom)); gap: 7px; }
+    h1 { font-size: 17px; }
+    h1 img { width: 26px; height: 26px; }
+    button { padding: 10px 11px; }
+    #controls button { flex: 1 1 auto; white-space: nowrap; }
+    #filters .regions { grid-template-columns: 1fr 1fr 1fr; padding-left: 0; font-size: 12px; }
+    #filters label { padding: 7px 0; }
+    #side.playing h1, #side.playing #guide, #side.playing #date { display: none; }
+    #side.playing:not(.editing) #areaRow { display: none; }
+    #side.playing #controls { gap: 5px; flex-wrap: nowrap; }
+    #side.playing #controls button { padding: 8px 4px; font-size: 12px; }
+    #options { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    .option { border-left-width: 2px; padding: 6px; gap: 6px; font-size: 12px; min-width: 0; overflow-wrap: anywhere; }
+    .option .no { width: 22px; height: 22px; font-size: 12px; align-self: flex-start; }
+    .option .sub { font-size: 10px; }
+    .option .price { font-size: 14px; }
+    #nextButton { position: sticky; bottom: 0; }
+    .pin .tag { max-width: 150px; gap: 5px; padding: 4px 7px 4px 4px; border-width: 2px; border-radius: 11px; }
+    .pin .tag .num { width: 21px; height: 21px; font-size: 13px; }
+    .pin .tag .sub { font-size: 9px; }
+    .pin .tag .nm { font-size: 11px; }
+    .pin .tag .price { font-size: 13px; }
+    .pin.correct .tag .num::after, .pin.wrong .tag .num::after { font-size: 13px; }
+  }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div class="panel" id="side">
+  <h1><img src="gam.png" alt="">이 좀 잡히시나요?</h1>
+  <p id="date">데이터를 불러오는 중…</p>
+  <p id="guide">30초 안에 다른 금액대의 아파트를 찾아 지도에서 누르세요.</p>
+  <div class="row" id="areaRow">
+    <label><input type="radio" name="areaFilter" value="20" checked><span>20평대</span></label>
+    <label><input type="radio" name="areaFilter" value="30"><span>30평대</span></label>
+    <label><input type="radio" name="areaFilter" value="all"><span>혼합</span></label>
+  </div>
+  <div class="row" id="controls">
+    <button id="toggleFiltersButton">지역 선택</button>
+    <button id="startButton" class="primary" disabled>불러오는 중</button>
+    <button id="pauseButton" class="hidden">일시정지</button>
+    <button id="fitButton" class="hidden">4곳 보기</button>
+  </div>
+  <div id="clock" class="hidden"><div id="clockFill"></div><span id="timer">30초</span></div>
+  <div id="options"></div>
+  <p id="result"></p>
+  <button id="nextButton" class="primary hidden">다음</button>
+  <div id="filters"></div>
+</div>
+
+<script>
+const SISE_API_BASE = "https://sise.luciferhong.com";
+const $ = id => document.getElementById(id);
+const side = $("side"), filtersBox = $("filters"), optionsBox = $("options"), resultEl = $("result");
+const maxAttempts = 2;
+let apartments = [], pool = [], queue = [], round = [];
+let timer = 30, attempts = 0, interval = null, paused = false, answered = true;
+
+// 오류가 나면 조용히 멈추지 않고 화면에 알린다
+const showError = msg => { $("result").textContent = "⚠ 오류: " + msg; };
+window.addEventListener("error", e => showError(e.message));
+window.addEventListener("unhandledrejection", e => showError(e.reason?.message || e.reason));
+window.navermap_authFailure = () => { $("date").textContent = "⚠ 지도 인증 실패 — 현재 주소 " + location.origin; };
+const map = new naver.maps.Map("map", { center: new naver.maps.LatLng(37.5446, 126.9559), zoom: 12 });
+const fitSize = () => map.setSize(new naver.maps.Size(window.innerWidth, window.innerHeight));
+fitSize();
+window.addEventListener("resize", () => { fitSize(); layoutTags(); });
+naver.maps.Event.addListener(map, "idle", () => layoutTags());
+
+// ── 데이터 ────────────────────────────────────────────────
+async function load() {
+  try {
+    const [tsv, aptList] = await Promise.all([
+      fetch(`${SISE_API_BASE}/gam_data?v=${Date.now()}`).then(r => { if (!r.ok) throw new Error(r.status); return r.text(); }),
+      fetch("apt.json").then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }),
+    ]);
+    const pos = new Map(aptList.filter(a => a.lat && a.lng).map(a => [String(a.id), [a.lat, a.lng]]));
+    apartments = tsv.trim().split("\n").map(line => {
+      const [date, city, region, name, category, price, id] = line.split("\t");
+      const p = pos.get((id || "").trim());
+      if (!p) return null;
+      const m = name.match(/(\d+)㎡/);
+      return {
+        date, city, region, name, id: id.trim(), lat: p[0], lng: p[1],
+        category: parseFloat(category), price: parseFloat(price),
+        area: m ? parseInt(m[1], 10) : null,
+        short: name.startsWith(region + " ") ? name.slice(region.length + 1) : name,
+      };
+    }).filter(Boolean);
+    if (!apartments.length) throw new Error("좌표가 연결된 단지가 없음");
+    const sudo = c => c === "서울시" || c === "경기도";
+    const fmt = d => d && d.length === 8 ? `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}` : "-";
+    $("date").textContent = `네이버 부동산 호가 기준일자 — 수도권 ${fmt(apartments.find(a => sudo(a.city))?.date)}, 지방 ${fmt(apartments.find(a => !sudo(a.city))?.date)}`;
+    setupFilters();
+    $("startButton").disabled = false;
+    $("startButton").textContent = "시작";
+  } catch (e) {
+    console.error(e);
+    $("startButton").textContent = "시작";
+    $("date").textContent = "데이터를 불러오지 못했습니다. 잠시 후 새로고침 해주세요.";
+  }
+}
+
+const REGION_KEY = "sisegamMap.regions";
+const selectedKeys = () => [...filtersBox.querySelectorAll(".regions input:checked")].map(i => i.dataset.city + "|" + i.value);
+function savedRegions() {
+  try { return new Set(JSON.parse(localStorage.getItem(REGION_KEY)) || []); } catch { return new Set(); }
+}
+function setupFilters() {
+  const saved = savedRegions();
+  const byCity = {};
+  apartments.forEach(a => (byCity[a.city] ||= new Set()).add(a.region));
+  const order = ["서울시", "경기도", "부산시", "대구시", "울산시"];
+  const rank = c => { const i = order.indexOf(c); return i < 0 ? 99 : i; };
+  filtersBox.innerHTML = "";
+  Object.keys(byCity).sort((a, b) => rank(a) - rank(b) || a.localeCompare(b, "ko")).forEach(city => {
+    const det = document.createElement("details");
+    const sum = document.createElement("summary");
+    const all = document.createElement("input");
+    all.type = "checkbox";
+    const count = document.createElement("span");
+    sum.append(all, " " + city + " ", count);
+    const grid = document.createElement("div");
+    grid.className = "regions";
+    const boxes = [...byCity[city]].sort((a, b) => a.localeCompare(b, "ko")).map(region => {
+      const label = document.createElement("label");
+      const cb = document.createElement("input");
+      cb.type = "checkbox"; cb.value = region; cb.dataset.city = city;
+      cb.checked = saved.has(city + "|" + region);
+      label.append(cb, " " + region);
+      grid.append(label);
+      return cb;
+    });
+    const sync = () => {
+      const n = boxes.filter(b => b.checked).length;
+      all.checked = n === boxes.length;
+      all.indeterminate = n > 0 && n < boxes.length;
+      count.textContent = n ? `(${n})` : "";
+    };
+    all.addEventListener("click", e => e.stopPropagation());
+    const changed = () => {
+      sync();
+      resultEl.textContent = "";
+      try { localStorage.setItem(REGION_KEY, JSON.stringify(selectedKeys())); } catch {}
+    };
+    all.addEventListener("change", () => { boxes.forEach(b => b.checked = all.checked); changed(); });
+    boxes.forEach(b => b.addEventListener("change", changed));
+    sync();
+    det.append(sum, grid);
+    filtersBox.append(det);
+  });
+}
+
+function filterPool() {
+  const sel = new Set(selectedKeys());
+  const area = document.querySelector('input[name="areaFilter"]:checked').value;
+  pool = apartments.filter(a => sel.has(a.city + "|" + a.region)
+    && (area === "all" || (area === "20" ? a.area >= 55 && a.area <= 63 : a.area >= 79 && a.area <= 85)));
+}
+
+// ── 문제 ──────────────────────────────────────────────────
+const shuffle = arr => {
+  const a = arr.slice();
+  for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+  return a;
+};
+// 지도에서 겹치지 않도록 한 문제에는 같은 단지를 한 번만 넣는다
+function pickDistinct(list, n, used) {
+  const out = [];
+  for (const a of shuffle(list)) {
+    if (used.has(a.id)) continue;
+    used.add(a.id); out.push(a);
+    if (out.length === n) break;
+  }
+  return out;
+}
+function makeQuestion() {
+  const cats = [...new Set(pool.map(a => a.category))];
+  if (!queue.length) queue = shuffle(cats);
+  // 남은 큐 + 새로 섞은 전체를 한 바퀴까지 훑는다
+  const tries = queue.length + cats.length;
+  for (let t = 0; t < tries; t++) {
+    if (!queue.length) queue = shuffle(cats);
+    const base = queue.shift();
+    const used = new Set();
+    const same = pickDistinct(pool.filter(a => a.category === base), 3, used);
+    if (same.length < 3) continue;
+    const diff = pickDistinct(pool.filter(a => { const d = Math.abs(a.category - base); return d >= 1.5 && d <= 2; }), 1, used);
+    if (!diff.length) continue;
+    return shuffle([...same.map(a => ({ apt: a, odd: false })), { apt: diff[0], odd: true }]);
+  }
+  return null;
+}
+
+function nameParts(a) {
+  const m = a.short.match(/^(\S+)\s+(.*?)\s+(\d+㎡.*)$/);
+  return m ? { dong: m[1], name: m[2], spec: m[3] } : { dong: "", name: a.short, spec: "" };
+}
+function span(cls, text) {
+  const s = document.createElement("span");
+  s.className = cls; s.textContent = text;
+  return s;
+}
+
+// ── 지도 표시 ─────────────────────────────────────────────
+function clearRound() {
+  round.forEach(o => o.marker.setMap(null));
+  round = [];
+  optionsBox.innerHTML = "";
+}
+function drawRound(q) {
+  clearRound();
+  round = q.map((o, i) => {
+    const el = document.createElement("div");
+    el.className = "pin c" + i;
+    el.innerHTML = '<svg width="1" height="1"><line x1="0" y1="0" x2="0" y2="0"/></svg><div class="dot"></div><div class="tag"></div>';
+    const tag = el.querySelector(".tag");
+    const part = nameParts(o.apt);
+    const body = document.createElement("div");
+    body.append(span("sub", `${part.dong} · ${part.spec}`), span("nm", part.name));
+    tag.append(span("num", i + 1), body);
+    const marker = new naver.maps.Marker({
+      map, position: new naver.maps.LatLng(o.apt.lat, o.apt.lng),
+      icon: { content: el, anchor: new naver.maps.Point(0, 0) }, zIndex: 100 + i,
+    });
+    const card = document.createElement("div");
+    card.className = "option c" + i;
+    const text = document.createElement("div");
+    text.append(span("sub", `${o.apt.region} ${part.dong}`), span("nm", part.name), span("sub", part.spec));
+    card.append(span("no", i + 1), text);
+    optionsBox.append(card);
+    const item = { ...o, marker, el, tag, body, card, text, no: i };
+    naver.maps.Event.addListener(marker, "click", () => answer(item));
+    card.onclick = () => answer(item);
+    tag.addEventListener("click", e => { e.stopPropagation(); answer(item); });
+    const hover = on => {
+      if (!window.matchMedia("(hover: hover)").matches) return; card.classList.toggle("hover", on); el.classList.toggle("hover", on); marker.setZIndex(on ? 500 : 100 + i); };
+    [card, tag].forEach(n => { n.onmouseenter = () => hover(true); n.onmouseleave = () => hover(false); });
+    return item;
+  });
+  requestAnimationFrame(() => { fitRound(); layoutTags(); });
+}
+const isNarrow = () => window.innerWidth <= 700;
+function fitRound() {
+  if (!round.length) return;
+  const lats = round.map(o => o.apt.lat), lngs = round.map(o => o.apt.lng);
+  const bounds = new naver.maps.LatLngBounds(
+    new naver.maps.LatLng(Math.min(...lats), Math.min(...lngs)),
+    new naver.maps.LatLng(Math.max(...lats), Math.max(...lngs)));
+  const rect = side.getBoundingClientRect();
+  map.fitBounds(bounds, isNarrow()
+    ? { top: 80, right: 70, bottom: rect.height + 70, left: 70, maxZoom: 16 }
+    : { top: 100, right: 150, bottom: 100, left: rect.right + 150, maxZoom: 16 });
+}
+// 이름표가 서로 겹치지 않고 패널에 가리지 않게 점 주변의 빈자리를 고른다
+function layoutTags() {
+  if (!round.length) return;
+  const proj = map.getProjection();
+  if (!proj) return;
+  const view = map.getBounds();
+  const origin = proj.fromCoordToOffset(new naver.maps.LatLng(view.getNE().lat(), view.getSW().lng()));
+  const pts = round.map(o => {
+    const p = proj.fromCoordToOffset(o.marker.getPosition());
+    return { x: p.x - origin.x, y: p.y - origin.y };
+  });
+  const rect = side.getBoundingClientRect();
+  const area = isNarrow()
+    ? { l: 4, t: 4, r: window.innerWidth - 4, b: window.innerHeight - rect.height - 4 }
+    : { l: rect.right + 6, t: 6, r: window.innerWidth - 6, b: window.innerHeight - 6 };
+  const hit = (a, b) => Math.max(0, Math.min(a.r, b.r) - Math.max(a.l, b.l)) * Math.max(0, Math.min(a.b, b.b) - Math.max(a.t, b.t));
+  const dots = pts.map(p => ({ l: p.x - 11, r: p.x + 11, t: p.y - 11, b: p.y + 11 }));
+  const placed = [];
+  round.forEach((o, i) => {
+    const w = o.tag.offsetWidth || 160, h = o.tag.offsetHeight || 44;
+    const cands = [];
+    for (const g of [18, 52, 92]) {
+      cands.push([-w / 2, -h - g], [-w / 2, g], [g, -h / 2], [-w - g, -h / 2], [g, -h - g], [-w - g, -h - g], [g, g], [-w - g, g]);
+    }
+    let best = null, bestScore = Infinity;
+    cands.forEach(([dx, dy], k) => {
+      const box = { l: pts[i].x + dx, t: pts[i].y + dy, r: pts[i].x + dx + w, b: pts[i].y + dy + h };
+      const overlap = placed.reduce((s, p) => s + hit(box, p), 0) + dots.reduce((s, d) => s + hit(box, d), 0);
+      const outside = w * h - hit(box, area);
+      const score = overlap * 10 + outside * 8 + k * 20;
+      if (score < bestScore) { bestScore = score; best = { box, dx, dy }; }
+    });
+    placed.push(best.box);
+    o.tag.style.left = best.dx + "px";
+    o.tag.style.top = best.dy + "px";
+    const line = o.el.querySelector("line");
+    line.setAttribute("x2", Math.min(Math.max(0, best.dx + 12), best.dx + w - 12));
+    line.setAttribute("y2", Math.min(Math.max(0, best.dy + 6), best.dy + h - 6));
+  });
+}
+
+// ── 진행 ──────────────────────────────────────────────────
+function mark(o, cls) { o.card.classList.add(cls); o.el.classList.add(cls); }
+// 만원 → 억원, 소수점 셋째 자리부터 버림 (정수 단위에서 버려 부동소수 오차를 피한다)
+const eok = manwon => `${Math.floor(manwon / 100) / 100}억원`;   // 끝의 0 은 표시하지 않는다
+function finish(message) {
+  answered = true;
+  clearInterval(interval);
+  resultEl.textContent = message;
+  round.forEach(o => {
+    const price = eok(o.apt.price);
+    [o.body, o.text].forEach(n => {
+      const s = document.createElement("span"); s.className = "price"; s.textContent = price; n.append(s);
+    });
+    if (o.odd) mark(o, "correct");
+  });
+  $("nextButton").classList.remove("hidden");
+  $("pauseButton").classList.add("hidden");
+  // 휴대폰은 가격·다음 버튼만큼 아래 시트가 커지므로 지도를 다시 맞춘다
+  if (isNarrow()) fitRound();
+  layoutTags();
+}
+function answer(o) {
+  if (answered || paused || o.card.classList.contains("wrong")) return;
+  if (o.odd) { finish(`정답입니다! ${o.no + 1}번 ${eok(o.apt.price)}`); return; }
+  mark(o, "wrong");
+  if (++attempts >= maxAttempts) finish("실패했습니다. 초록색이 정답입니다.");
+  else resultEl.textContent = "오답입니다. 다시 시도하세요.";
+}
+function showTime() {
+  $("timer").textContent = `${timer}초`;
+  $("clockFill").style.width = `${timer / 30 * 100}%`;
+  $("clock").classList.toggle("low", timer <= 10);
+}
+function nextQuestion() {
+  clearInterval(interval);
+  const q = makeQuestion();
+  resultEl.textContent = "";
+  $("nextButton").classList.add("hidden");
+  if (!q) {
+    clearRound();
+    answered = true;
+    resultEl.textContent = "선택한 지역에 문제를 만들 단지가 부족합니다. 지역을 더 선택하세요.";
+    filtersBox.classList.remove("hidden");
+    $("pauseButton").classList.add("hidden");
+    $("fitButton").classList.add("hidden");
+    side.classList.remove("playing");
+    $("clock").classList.add("hidden");
+    return;
+  }
+  timer = 30; attempts = 0; paused = false; answered = false;
+  showTime();
+  $("clock").classList.remove("hidden");
+  $("pauseButton").textContent = "일시정지";
+  $("pauseButton").classList.remove("hidden");
+  $("fitButton").classList.remove("hidden");
+  drawRound(q);
+  interval = setInterval(() => {
+    if (paused) return;
+    --timer; showTime();
+    if (timer <= 0) finish("시간 초과! 초록색이 정답입니다.");
+  }, 1000);
+}
+function start() {
+  if (!selectedKeys().length) {
+    filtersBox.classList.remove("hidden");
+    side.classList.add("editing");
+    resultEl.textContent = "먼저 아래에서 지역을 선택하세요.";
+    return;
+  }
+  filterPool();
+  queue = [];
+  filtersBox.classList.add("hidden");
+  side.classList.add("playing");
+  side.classList.remove("editing");
+  $("startButton").textContent = "처음부터";
+  nextQuestion();
+}
+
+$("startButton").onclick = start;
+$("nextButton").onclick = nextQuestion;
+$("fitButton").onclick = () => { fitRound(); layoutTags(); };
+$("pauseButton").onclick = () => { paused = !paused; $("pauseButton").textContent = paused ? "재시작" : "일시정지"; };
+$("toggleFiltersButton").onclick = () => {
+  filtersBox.classList.toggle("hidden");
+  side.classList.toggle("editing", !filtersBox.classList.contains("hidden"));
+};
+load();
+</script>
+</body>
+</html>
