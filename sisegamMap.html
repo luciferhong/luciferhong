@@ -51,7 +51,7 @@
   .option.wrong .no { font-size: 0; } .option.wrong .no::after { content: "✕"; }
   #result { margin: 0; font-size: 15px; font-weight: 800; text-align: center; }
   #result:empty { display: none; }
-  #nextButton { padding: 12px; font-size: 15px; }
+  #nextButton, #continueButton { padding: 12px; font-size: 15px; }
   .hidden { display: none !important; }
   #options { display: none !important; }  /* 보기 목록은 숨기고 지도 이름표로만 고른다 */
 
@@ -60,8 +60,6 @@
   .pin svg { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
   .pin line { stroke: var(--c); stroke-width: 3.5; stroke-linecap: round; }
   .pin .dot { position: absolute; left: -9px; top: -9px; width: 18px; height: 18px; border-radius: 50%; background: var(--c); border: 3px solid #fff; box-sizing: border-box; box-shadow: 0 1px 6px rgba(0,0,0,.55); }
-  .pin .dot::before { content: ""; position: absolute; inset: -8px; border-radius: 50%; border: 3px solid var(--c); animation: pulse 1.5s ease-out infinite; }
-  @keyframes pulse { 0% { transform: scale(.45); opacity: 1; } 100% { transform: scale(1.5); opacity: 0; } }
   .pin .tag { position: absolute; display: flex; align-items: center; gap: 8px; width: max-content; max-width: 280px; word-break: keep-all; overflow-wrap: anywhere; background: var(--c); color: #fff; border: 3px solid #fff; border-radius: 14px; padding: 7px 12px 7px 8px; line-height: 1.3; cursor: pointer; box-shadow: 0 5px 16px rgba(0,0,0,.42); box-sizing: border-box; transition: transform .12s; }
   .pin .tag .num { flex: none; width: 28px; height: 28px; border-radius: 50%; background: #fff; color: var(--c); display: flex; align-items: center; justify-content: center; font-size: 17px; font-weight: 900; }
   .pin .tag .sub { display: block; font-size: 11px; opacity: .88; }
@@ -74,7 +72,6 @@
   .pin.correct .tag .num, .pin.wrong .tag .num { font-size: 0; }
   .pin.correct .tag .num::after { content: "✔"; font-size: 17px; }
   .pin.wrong .tag .num::after { content: "✕"; font-size: 17px; }
-  @media (prefers-reduced-motion: reduce) { .pin .dot::before { animation: none; opacity: 0; } }
 
   /* 휴대폰: 아래쪽 시트 + 2×2 카드 */
   @media (max-width: 700px) {
@@ -94,7 +91,7 @@
     .option .no { width: 22px; height: 22px; font-size: 12px; align-self: flex-start; }
     .option .sub { font-size: 10px; }
     .option .price { font-size: 14px; }
-    #nextButton { position: sticky; bottom: 0; }
+    #nextButton, #continueButton { position: sticky; bottom: 0; }
     .pin .tag { max-width: 150px; gap: 5px; padding: 4px 7px 4px 4px; border-width: 2px; border-radius: 11px; }
     .pin .tag .num { width: 21px; height: 21px; font-size: 13px; }
     .pin .tag .sub { font-size: 9px; }
@@ -109,7 +106,7 @@
 <div class="panel" id="side">
   <h1><img src="gam.png" alt="">이 좀 잡히시나요?</h1>
   <p id="date">데이터를 불러오는 중…</p>
-  <p id="guide">30초 안에 다른 금액대의 아파트를 찾아 지도에서 누르세요.</p>
+  <p id="guide">30초 안에 다른 금액대의 아파트를 찾아 지도에서 누르세요. 한 판은 10문제입니다.</p>
   <div class="row" id="areaRow">
     <label><input type="radio" name="areaFilter" value="20" checked><span>20평대</span></label>
     <label><input type="radio" name="areaFilter" value="30"><span>30평대</span></label>
@@ -119,12 +116,12 @@
     <button id="toggleFiltersButton">지역 선택</button>
     <button id="startButton" class="primary" disabled>불러오는 중</button>
     <button id="pauseButton" class="hidden">일시정지</button>
-    <button id="fitButton" class="hidden">4곳 보기</button>
   </div>
   <div id="clock" class="hidden"><div id="clockFill"></div><span id="timer">30초</span></div>
   <div id="options"></div>
   <p id="result"></p>
   <button id="nextButton" class="primary hidden">다음</button>
+  <button id="continueButton" class="primary hidden">이어서 하기</button>
   <div id="filters"></div>
 </div>
 
@@ -133,6 +130,8 @@ const SISE_API_BASE = "https://sise.luciferhong.com";
 const $ = id => document.getElementById(id);
 const side = $("side"), filtersBox = $("filters"), optionsBox = $("options"), resultEl = $("result");
 const maxAttempts = 2;
+const SET_SIZE = 10;                      // 한 판의 문제 수
+let asked = 0, score = 0, setKey = "";    // 이번 판에 낸 문제 수, 맞힌 수, 출제 조건
 let apartments = [], pool = [], queue = [], round = [];
 let timer = 30, attempts = 0, interval = null, paused = false, answered = true;
 
@@ -377,10 +376,12 @@ function layoutTags() {
 function mark(o, cls) { o.card.classList.add(cls); o.el.classList.add(cls); }
 // 만원 → 억원, 소수점 셋째 자리부터 버림 (정수 단위에서 버려 부동소수 오차를 피한다)
 const eok = manwon => `${Math.floor(manwon / 100) / 100}억원`;   // 끝의 0 은 표시하지 않는다
-function finish(message) {
+function finish(message, correct) {
   answered = true;
   clearInterval(interval);
   resultEl.textContent = message;
+  if (correct) score++;
+  $("nextButton").textContent = asked >= SET_SIZE ? "결과 보기" : "다음";
   round.forEach(o => {
     const price = eok(o.apt.price);
     [o.body, o.text].forEach(n => {
@@ -396,13 +397,13 @@ function finish(message) {
 }
 function answer(o) {
   if (answered || paused || o.card.classList.contains("wrong")) return;
-  if (o.odd) { finish(`정답입니다! ${o.no + 1}번 ${eok(o.apt.price)}`); return; }
+  if (o.odd) { finish(`정답입니다! ${o.no + 1}번 ${eok(o.apt.price)}`, true); return; }
   mark(o, "wrong");
   if (++attempts >= maxAttempts) finish("실패했습니다. 초록색이 정답입니다.");
   else resultEl.textContent = "오답입니다. 다시 시도하세요.";
 }
 function showTime() {
-  $("timer").textContent = `${timer}초`;
+  $("timer").textContent = `${asked} / ${SET_SIZE}문제 · ${timer}초`;
   $("clockFill").style.width = `${timer / 30 * 100}%`;
   $("clock").classList.toggle("low", timer <= 10);
 }
@@ -411,23 +412,23 @@ function nextQuestion() {
   const q = makeQuestion();
   resultEl.textContent = "";
   $("nextButton").classList.add("hidden");
+  $("continueButton").classList.add("hidden");
   if (!q) {
     clearRound();
     answered = true;
     resultEl.textContent = "선택한 지역에 문제를 만들 단지가 부족합니다. 지역을 더 선택하세요.";
     filtersBox.classList.remove("hidden");
     $("pauseButton").classList.add("hidden");
-    $("fitButton").classList.add("hidden");
     side.classList.remove("playing");
     $("clock").classList.add("hidden");
     return;
   }
+  asked++;
   timer = 30; attempts = 0; paused = false; answered = false;
   showTime();
   $("clock").classList.remove("hidden");
   $("pauseButton").textContent = "일시정지";
   $("pauseButton").classList.remove("hidden");
-  $("fitButton").classList.remove("hidden");
   drawRound(q);
   interval = setInterval(() => {
     if (paused) return;
@@ -435,7 +436,8 @@ function nextQuestion() {
     if (timer <= 0) finish("시간 초과! 초록색이 정답입니다.");
   }, 1000);
 }
-function start() {
+// keepQueue: 이어서 하기 — 앞 판에서 낸 금액대를 뺀 나머지 순서를 그대로 쓴다
+function start(keepQueue) {
   if (!selectedKeys().length) {
     filtersBox.classList.remove("hidden");
     side.classList.add("editing");
@@ -443,17 +445,29 @@ function start() {
     return;
   }
   filterPool();
-  queue = [];
+  const key = selectedKeys().join() + "/" + document.querySelector('input[name="areaFilter"]:checked').value;
+  if (keepQueue !== true || key !== setKey) queue = [];   // 지역·평형을 바꾸면 새로 섞는다
+  setKey = key;
+  asked = 0; score = 0;
   filtersBox.classList.add("hidden");
   side.classList.add("playing");
   side.classList.remove("editing");
   $("startButton").textContent = "처음부터";
   nextQuestion();
 }
+function showSummary() {
+  clearInterval(interval);
+  clearRound();
+  answered = true;
+  resultEl.textContent = `${SET_SIZE}문제 중 ${score}개 정답!`;
+  $("nextButton").classList.add("hidden");
+  $("clock").classList.add("hidden");
+  $("continueButton").classList.remove("hidden");
+}
 
-$("startButton").onclick = start;
-$("nextButton").onclick = nextQuestion;
-$("fitButton").onclick = () => { fitRound(); layoutTags(); };
+$("startButton").onclick = () => start(false);
+$("continueButton").onclick = () => start(true);
+$("nextButton").onclick = () => asked >= SET_SIZE ? showSummary() : nextQuestion();
 $("pauseButton").onclick = () => { paused = !paused; $("pauseButton").textContent = paused ? "재시작" : "일시정지"; };
 $("toggleFiltersButton").onclick = () => {
   filtersBox.classList.toggle("hidden");
