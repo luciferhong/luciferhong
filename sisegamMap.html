@@ -148,6 +148,19 @@
 </div>
 
 <script>
+// 브라우저에 저장된 옛 화면이면 최신판으로 한 번 다시 연다 (서버의 수정 시각과 지금 화면의 수정 시각 비교)
+(async () => {
+  try {
+    const r = await fetch(location.pathname, { method: "HEAD", cache: "no-store" });
+    const latest = Date.parse(r.headers.get("last-modified"));
+    if (!r.ok || !latest || latest - Date.parse(document.lastModified) < 2000) return;
+    const url = new URL(location.href);
+    if (url.searchParams.get("v") === String(latest)) return;   // 이미 다시 열었으면 반복하지 않는다
+    url.searchParams.set("v", latest);
+    location.replace(url);
+  } catch {}
+})();
+
 const SISE_API_BASE = "https://sise.luciferhong.com";
 const $ = id => document.getElementById(id);
 const side = $("side"), filtersBox = $("filters"), optionsBox = $("options"), resultEl = $("result");
@@ -370,30 +383,62 @@ function layoutTags() {
   const area = isNarrow()
     ? { l: 4, t: 4, r: window.innerWidth - 4, b: window.innerHeight - rect.height - 4 }
     : { l: rect.right + 6, t: 6, r: window.innerWidth - 6, b: window.innerHeight - 6 };
-  const hit = (a, b) => Math.max(0, Math.min(a.r, b.r) - Math.max(a.l, b.l)) * Math.max(0, Math.min(a.b, b.b) - Math.max(a.t, b.t));
-  const dots = pts.map(p => ({ l: p.x - 11, r: p.x + 11, t: p.y - 11, b: p.y + 11 }));
-  const placed = [];
-  round.forEach((o, i) => {
-    const w = o.tag.offsetWidth || 160, h = o.tag.offsetHeight || 44;
-    const cands = [];
-    for (const g of [18, 52, 92]) {
-      cands.push([-w / 2, -h - g], [-w / 2, g], [g, -h / 2], [-w - g, -h / 2], [g, -h - g], [-w - g, -h - g], [g, g], [-w - g, g]);
-    }
-    let best = null, bestScore = Infinity;
-    cands.forEach(([dx, dy], k) => {
-      const box = { l: pts[i].x + dx, t: pts[i].y + dy, r: pts[i].x + dx + w, b: pts[i].y + dy + h };
-      const overlap = placed.reduce((s, p) => s + hit(box, p), 0) + dots.reduce((s, d) => s + hit(box, d), 0);
-      const outside = w * h - hit(box, area);
-      const score = overlap * 10 + outside * 8 + k * 20;
-      if (score < bestScore) { bestScore = score; best = { box, dx, dy }; }
-    });
-    placed.push(best.box);
-    o.tag.style.left = best.dx + "px";
-    o.tag.style.top = best.dy + "px";
+  const sizes = round.map(o => ({ w: o.tag.offsetWidth || 160, h: o.tag.offsetHeight || 44 }));
+  placeTags(pts, sizes, area).forEach((at, i) => {
+    const o = round[i], { w, h } = sizes[i];
+    o.tag.style.left = at.dx + "px";
+    o.tag.style.top = at.dy + "px";
     const line = o.el.querySelector("line");
-    line.setAttribute("x2", Math.min(Math.max(0, best.dx + 12), best.dx + w - 12));
-    line.setAttribute("y2", Math.min(Math.max(0, best.dy + 6), best.dy + h - 6));
+    line.setAttribute("x2", Math.min(Math.max(0, at.dx + 12), at.dx + w - 12));
+    line.setAttribute("y2", Math.min(Math.max(0, at.dy + 6), at.dy + h - 6));
   });
+}
+// 점마다 이름표 자리를 고른다. 가까운 자리가 우선이고, 살짝 겹치는 것은 멀리 보내는 것보다 낫게 친다
+function placeTags(pts, sizes, area) {
+  const hit = (a, b) => Math.max(0, Math.min(a.r, b.r) - Math.max(a.l, b.l)) * Math.max(0, Math.min(a.b, b.b) - Math.max(a.t, b.t));
+  const dots = pts.map(p => ({ l: p.x - 10, r: p.x + 10, t: p.y - 10, b: p.y + 10 }));
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const candidates = (p, { w, h }) => {
+    const out = [];
+    for (const g of [13, 24, 40, 62, 90]) {
+      for (const x of [-w / 2, -24, -w + 24]) out.push([x, -h - g], [x, g]);        // 위·아래
+      for (const y of [-h / 2, -h + 10, -10]) out.push([g, y], [-w - g, y]);        // 오른쪽·왼쪽
+    }
+    return out.map(([dx, dy]) => {
+      // 화면 밖으로 나가면 안쪽으로 밀어 넣는다
+      const l = clamp(p.x + dx, area.l, Math.max(area.l, area.r - w));
+      const t = clamp(p.y + dy, area.t, Math.max(area.t, area.b - h));
+      return { dx: l - p.x, dy: t - p.y, box: { l, t, r: l + w, b: t + h } };
+    });
+  };
+  const result = [];
+  const score = (c, i) => {
+    let sum = 0;
+    result.forEach((o, k) => { if (o && k !== i) sum += hit(c.box, o.box) * 12; });
+    dots.forEach((d, k) => { sum += hit(c.box, d) * (k === i ? 40 : 12); });
+    // 점에서 이름표 가장자리까지의 거리(= 선 길이)
+    const x = clamp(pts[i].x, c.box.l, c.box.r), y = clamp(pts[i].y, c.box.t, c.box.b);
+    const dist = Math.hypot(x - pts[i].x, y - pts[i].y);
+    sum += dist * 90;
+    // 선이 다른 이름표를 가로지르면 감점
+    for (let n = 1; n < 8; n++) {
+      const sx = pts[i].x + (x - pts[i].x) * n / 8, sy = pts[i].y + (y - pts[i].y) * n / 8;
+      if (result.some((o, k) => o && k !== i && sx > o.box.l && sx < o.box.r && sy > o.box.t && sy < o.box.b)) sum += 600;
+    }
+    return sum;
+  };
+  // 처음 배치 뒤, 나머지 이름표를 모두 놓은 상태에서 다시 골라 순서에 따른 불이익을 없앤다
+  for (let pass = 0; pass < 3; pass++) {
+    pts.forEach((p, i) => {
+      let best = null, bestScore = Infinity;
+      for (const c of candidates(p, sizes[i])) {
+        const v = score(c, i);
+        if (v < bestScore) { bestScore = v; best = c; }
+      }
+      result[i] = best;
+    });
+  }
+  return result;
 }
 
 // ── 진행 ──────────────────────────────────────────────────
