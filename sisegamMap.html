@@ -53,6 +53,16 @@
   #result:empty { display: none; }
   #nextButton, #continueButton { padding: 12px; font-size: 15px; }
   .hidden { display: none !important; }
+  /* 10문제 결과 창: 항상 맨 위 */
+  #summary { position: fixed; inset: 0; z-index: 2000000; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(0,0,0,.5); box-sizing: border-box; }
+  #summaryBox { width: 100%; max-width: 340px; background: #fff; border-radius: 20px; padding: 24px 20px 18px; display: flex; flex-direction: column; gap: 12px; text-align: center; box-shadow: 0 12px 40px rgba(0,0,0,.4); }
+  #sumTitle { margin: 0; font-size: 15px; color: #868e96; font-weight: bold; }
+  #sumScore { margin: 0; font-size: 44px; font-weight: 900; color: #e8590c; line-height: 1.1; }
+  #sumMsg { margin: 0; font-size: 15px; font-weight: bold; }
+  #sumMarks { display: grid; grid-template-columns: repeat(5, 34px); gap: 8px; justify-content: center; }
+  #sumMarks span { width: 34px; height: 34px; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: #fff; font-weight: 900; background: #adb5bd; }
+  #sumMarks span.ok { background: #2b8a3e; }
+  #summaryBox button { padding: 12px; font-size: 15px; }
   #options { display: none !important; }  /* 보기 목록은 숨기고 지도 이름표로만 고른다 */
 
   /* 지도 마커: 문제 번호별 색 말풍선 */
@@ -125,6 +135,18 @@
   <div id="filters"></div>
 </div>
 
+<div id="summary" class="hidden">
+  <div id="summaryBox">
+    <p id="sumTitle">10문제 결과</p>
+    <p id="sumScore"></p>
+    <p id="sumMsg"></p>
+    <div id="sumMarks"></div>
+    <button id="sumContinue" class="primary">이어서 하기 (다음 10문제)</button>
+    <button id="sumRestart">처음부터</button>
+    <button id="sumClose">닫기</button>
+  </div>
+</div>
+
 <script>
 const SISE_API_BASE = "https://sise.luciferhong.com";
 const $ = id => document.getElementById(id);
@@ -132,6 +154,7 @@ const side = $("side"), filtersBox = $("filters"), optionsBox = $("options"), re
 const maxAttempts = 2;
 const SET_SIZE = 10;                      // 한 판의 문제 수
 let asked = 0, score = 0, setKey = "";    // 이번 판에 낸 문제 수, 맞힌 수, 출제 조건
+let marks = [];                           // 이번 판의 문제별 정답 여부
 let apartments = [], pool = [], queue = [], round = [];
 let timer = 30, attempts = 0, interval = null, paused = false, answered = true;
 
@@ -296,7 +319,7 @@ function drawRound(q) {
     const tag = el.querySelector(".tag");
     const part = nameParts(o.apt);
     const body = document.createElement("div");
-    body.append(span("sub", `${part.dong} · ${part.spec}`), span("nm", part.name));
+    body.append(span("sub", `${o.apt.region} ${part.dong} · ${part.spec}`), span("nm", part.name));
     tag.append(span("num", i + 1), body);
     const marker = new naver.maps.Marker({
       map, position: new naver.maps.LatLng(o.apt.lat, o.apt.lng),
@@ -327,9 +350,10 @@ function fitRound() {
     new naver.maps.LatLng(Math.min(...lats), Math.min(...lngs)),
     new naver.maps.LatLng(Math.max(...lats), Math.max(...lngs)));
   const rect = side.getBoundingClientRect();
+  // 4곳이 모두 들어오는 가장 큰 줌: 여백은 점이 잘리지 않을 만큼만 두고, 이름표는 layoutTags 가 안쪽으로 돌려 놓는다
   map.fitBounds(bounds, isNarrow()
-    ? { top: 80, right: 70, bottom: rect.height + 70, left: 70, maxZoom: 16 }
-    : { top: 100, right: 150, bottom: 100, left: rect.right + 150, maxZoom: 16 });
+    ? { top: 55, right: 30, bottom: rect.height + 25, left: 30, maxZoom: 19 }
+    : { top: 55, right: 55, bottom: 55, left: rect.right + 55, maxZoom: 19 });
 }
 // 이름표가 서로 겹치지 않고 패널에 가리지 않게 점 주변의 빈자리를 고른다
 function layoutTags() {
@@ -381,6 +405,7 @@ function finish(message, correct) {
   clearInterval(interval);
   resultEl.textContent = message;
   if (correct) score++;
+  marks.push(correct === true);
   $("nextButton").textContent = asked >= SET_SIZE ? "결과 보기" : "다음";
   round.forEach(o => {
     const price = eok(o.apt.price);
@@ -413,6 +438,7 @@ function nextQuestion() {
   resultEl.textContent = "";
   $("nextButton").classList.add("hidden");
   $("continueButton").classList.add("hidden");
+  $("summary").classList.add("hidden");
   if (!q) {
     clearRound();
     answered = true;
@@ -448,7 +474,7 @@ function start(keepQueue) {
   const key = selectedKeys().join() + "/" + document.querySelector('input[name="areaFilter"]:checked').value;
   if (keepQueue !== true || key !== setKey) queue = [];   // 지역·평형을 바꾸면 새로 섞는다
   setKey = key;
-  asked = 0; score = 0;
+  asked = 0; score = 0; marks = [];
   filtersBox.classList.add("hidden");
   side.classList.add("playing");
   side.classList.remove("editing");
@@ -463,10 +489,18 @@ function showSummary() {
   $("nextButton").classList.add("hidden");
   $("clock").classList.add("hidden");
   $("continueButton").classList.remove("hidden");
+  $("sumScore").textContent = `${score} / ${SET_SIZE}`;
+  $("sumMsg").textContent = score === SET_SIZE ? "만점입니다!" : score >= 7 ? "감이 잘 잡혔네요." : score >= 4 ? "조금만 더 하면 잡힙니다." : "한 판 더 해볼까요?";
+  $("sumMarks").innerHTML = "";
+  marks.forEach(ok => $("sumMarks").append(span(ok ? "ok" : "no", ok ? "✔" : "✕")));
+  $("summary").classList.remove("hidden");
 }
 
 $("startButton").onclick = () => start(false);
 $("continueButton").onclick = () => start(true);
+$("sumContinue").onclick = () => start(true);
+$("sumRestart").onclick = () => start(false);
+$("sumClose").onclick = () => $("summary").classList.add("hidden");
 $("nextButton").onclick = () => asked >= SET_SIZE ? showSummary() : nextQuestion();
 $("pauseButton").onclick = () => { paused = !paused; $("pauseButton").textContent = paused ? "재시작" : "일시정지"; };
 $("toggleFiltersButton").onclick = () => {
