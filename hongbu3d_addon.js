@@ -629,14 +629,34 @@
   function naverGestures(on) {
     attempt("터치", function () { window.map.setOptions({ draggable: on, pinchZoom: on }); });
   }
+  function engaged() { return !!touch && (touch.mode === "tilt" || touch.mode === "spin"); }
+  // 움직이는 손가락을 정하고 지금 위치를 기준점으로 삼는다
+  function aim(p, mover) {
+    touch.s = p;
+    touch.mover = mover;
+    touch.held = mover === 1 ? p.id2 : p.id1;
+    // 지도가 손가락을 따라 돌게: 움직이는 손가락이 댄 손가락보다 아래에 있으면 방향이 반대
+    touch.sign = (mover === 1 ? p.y1 - p.y2 : p.y2 - p.y1) > 40 ? 1 : -1;
+    mark(p);
+  }
+  function spot(p) { return touch.mover === 1 ? { x: p.x1, y: p.y1 } : { x: p.x2, y: p.y2 }; }
+  function mark(p) { var q = spot(p); touch.ax = touch.lx = q.x; touch.ay = touch.ly = q.y; }
   function touchBegin(e) {
+    if (engaged()) {
+      // 댄 손가락은 둔 채 다른 손가락만 뗐다가 다시 댄 경우: 이어서 조작한다
+      if (e.touches.length !== 2) return;
+      var n = pair(e.touches);
+      if (n.id1 !== touch.held && n.id2 !== touch.held) return;
+      aim(n, n.id1 === touch.held ? 2 : 1);
+      touch.fresh = true;
+      return;
+    }
     if (touch && touch.mode) return;
     touch = null;
     if (e.touches.length !== 2 || !lastGl) return;
     var box = document.getElementById("map");
     if (!box || !box.contains(e.touches[0].target) || !box.contains(e.touches[1].target)) return;
-    var p = pair(e.touches);
-    touch = { s: p, mode: "", base: 0, tilt: lastGl.getPitch(), rot: lastGl.getBearing(), mover: 0, sign: 1 };
+    touch = { s: pair(e.touches), mode: "", tilt: lastGl.getPitch(), rot: lastGl.getBearing(), fresh: false };
   }
   function hold(e) { e.stopImmediatePropagation(); if (e.cancelable) e.preventDefault(); }
   function touchMove(e) {
@@ -646,41 +666,48 @@
     if (e.touches.length !== 2) return;
     var p = pair(e.touches), s = touch.s;
     if (p.id1 !== s.id1 || p.id2 !== s.id2) return;
-    var dx1 = p.x1 - s.x1, dy1 = p.y1 - s.y1, dx2 = p.x2 - s.x2, dy2 = p.y2 - s.y2;
     if (!touch.mode) {
+      var dx1 = p.x1 - s.x1, dy1 = p.y1 - s.y1, dx2 = p.x2 - s.x2, dy2 = p.y2 - s.y2;
       var m1 = Math.sqrt(dx1 * dx1 + dy1 * dy1), m2 = Math.sqrt(dx2 * dx2 + dy2 * dy2);
       var far = Math.max(m1, m2), near = Math.min(m1, m2);
       if (near >= 14) { touch.mode = "pinch"; return; } // 두 손가락이 모두 움직이면 지도의 확대·이동
       if (far <= 24 || near > 0.4 * far) return;
       // 하나는 대고 있고 하나만 미는 중: 위아래 = 기울기, 좌우 = 회전
       var mover = m1 > m2 ? 1 : 2;
-      var mx = mover === 1 ? dx1 : dx2, my = mover === 1 ? dy1 : dy2;
-      touch.mover = mover;
-      if (Math.abs(my) >= Math.abs(mx)) {
-        touch.mode = "tilt";
-        touch.base = my;
-      } else if (lastGl.getPitch() > 0.5) {
-        touch.mode = "spin";
-        touch.base = mx;
-        touch.rot = lastGl.getBearing();
-        // 지도가 손가락을 따라 돌게: 움직이는 손가락이 댄 손가락보다 아래에 있으면 방향이 반대
-        touch.sign = (mover === 1 ? s.y1 - s.y2 : s.y2 - s.y1) > 40 ? 1 : -1;
-      } else {
-        touch.mode = "pinch";
-        return;
-      }
+      var up = Math.abs(mover === 1 ? dy1 : dy2) >= Math.abs(mover === 1 ? dx1 : dx2);
+      if (!up && lastGl.getPitch() <= 0.5) { touch.mode = "pinch"; return; }
+      touch.mode = up ? "tilt" : "spin";
+      touch.tilt = lastGl.getPitch();
+      touch.rot = lastGl.getBearing();
+      aim(s, mover);
+      mark(p);
       naverGestures(false);
-      hold(e);
+      return;
+    }
+    if (!engaged()) return;
+    var q = spot(p), gx = q.x - touch.ax, gy = q.y - touch.ay;
+    if (touch.fresh) {
+      if (Math.sqrt(gx * gx + gy * gy) <= 14) return;
+      touch.fresh = false;
+      touch.mode = Math.abs(gy) >= Math.abs(gx) ? "tilt" : "spin";
+      mark(p);
+      return;
+    }
+    // 손가락을 떼지 않고 방향을 바꾸면 기울기와 회전을 오간다
+    var along = touch.mode === "tilt" ? gy : gx, across = touch.mode === "tilt" ? gx : gy;
+    if (Math.abs(along) > 12) { touch.ax = q.x; touch.ay = q.y; }
+    else if (Math.abs(across) > 28) {
+      touch.mode = touch.mode === "tilt" ? "spin" : "tilt";
+      mark(p);
+      return;
     }
     if (touch.mode === "tilt") {
-      var slid = touch.mover === 1 ? dy1 : dy2;
-      var t = Math.round(Math.max(0, Math.min(60, touch.tilt - (slid - touch.base) * 0.3)));
-      if (t <= 0) { touch.base = slid; touch.tilt = 0; }
-      camera(t, Math.round(lastGl.getBearing()));
-    } else if (touch.mode === "spin") {
-      var moved = (touch.mover === 1 ? dx1 : dx2) - touch.base;
-      camera(Math.round(lastGl.getPitch()), Math.round(turn(0, touch.rot + touch.sign * moved * 0.35)));
-    }
+      touch.tilt = Math.max(0, Math.min(60, touch.tilt - (q.y - touch.ly) * 0.3));
+      if (touch.tilt <= 0.5) touch.rot = 0;
+    } else if (touch.tilt > 0.5) touch.rot = turn(0, touch.rot + touch.sign * (q.x - touch.lx) * 0.35);
+    touch.lx = q.x;
+    touch.ly = q.y;
+    camera(Math.round(touch.tilt), Math.round(touch.rot));
   }
   function touchEnd(e) {
     if (!touch) return;
