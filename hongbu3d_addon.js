@@ -9,6 +9,7 @@
   var opt = { theme: true, bld: true, shade: true, band: false, alpha: 0.8, color: false, exag: 1 };
   var lastGl = null, relief = null, reliefBusy = false, reliefAgain = false, reliefTimer = 0;
   var lite = true, moving = false, endTimer = 0, frame = 0, hiddenPane = null;
+  var touch = null; // 두 손가락 조작 상태
 
   var css = document.createElement("style");
   css.textContent =
@@ -43,6 +44,7 @@
     '<label>색 띠 진하기<input type="range" data-h3="h3alpha" min="0.15" max="1" step="0.05" value="0.8"></label>' +
     '<div id="h3leg">' + BANDS.map(function (b) { return "<span><i style=\"background:" + b[1] + "\"></i>" + b[0] + "m~</span>"; }).join("") + "</div>" +
     '<div style="margin-top:6px;color:#666">지도에서 <b>우클릭한 채 끌기</b>: 좌우 = 회전, 위아래 = 기울기</div>' +
+    '<div style="margin-top:4px;color:#666">터치: <b>두 손가락을 나란히 위아래로</b> = 기울기, <b>두 손가락 비틀기</b> = 회전</div>' +
     '<div style="margin-top:6px;color:#666">지형·건물·음영은 3D 에서만 보입니다.<br>언덕에서는 홍부 마커가 건물과 어긋나 보일 수 있습니다.<br>건물: OpenStreetMap · OpenFreeMap / 높이: AWS Terrain Tiles</div>' +
     '<div id="h3msg"></div>';
   document.body.appendChild(bar);
@@ -440,7 +442,7 @@
   function endSoon(ms) {
     clearTimeout(endTimer);
     endTimer = setTimeout(function () {
-      if (!moving || (drag && drag.on)) return; // 끄는 중에는 손을 뗄 때까지 기다린다
+      if (!moving || (drag && drag.on) || (touch && touch.mode)) return; // 끄는 중에는 손을 뗄 때까지 기다린다
       moving = false;
       window.__h3Moving = false;
       showMarkers(true);
@@ -516,6 +518,77 @@
   window.addEventListener("blur", finishDrag);
   window.addEventListener("contextmenu", function (e) {
     if (Date.now() < (window.__h3SuppressRight || 0)) { e.preventDefault(); e.stopImmediatePropagation(); }
+  }, true);
+
+  // 터치: 두 손가락을 나란히 위아래로 = 기울기, 비틀기 = 회전(확대·축소와 함께 가능)
+  function pair(list) {
+    var a = list[0], b = list[1], dx = b.clientX - a.clientX, dy = b.clientY - a.clientY;
+    return { x1: a.clientX, y1: a.clientY, x2: b.clientX, y2: b.clientY, id1: a.identifier, id2: b.identifier,
+      dist: Math.sqrt(dx * dx + dy * dy), ang: Math.atan2(dy, dx) * 180 / Math.PI };
+  }
+  function turn(from, to) { return ((to - from + 540) % 360 + 360) % 360 - 180; }
+  function naverGestures(on) {
+    attempt("터치", function () { window.map.setOptions({ draggable: on, pinchZoom: on }); });
+  }
+  function touchBegin(e) {
+    if (touch && touch.mode) return;
+    touch = null;
+    if (e.touches.length !== 2 || !lastGl) return;
+    var box = document.getElementById("map");
+    if (!box || !box.contains(e.touches[0].target) || !box.contains(e.touches[1].target)) return;
+    var p = pair(e.touches);
+    touch = { s: p, mode: "", base: 0, tilt: lastGl.getPitch(), rot: lastGl.getBearing(), spin: false };
+  }
+  function touchMove(e) {
+    if (!touch) return;
+    if (touch.mode === "tilt") { e.stopImmediatePropagation(); if (e.cancelable) e.preventDefault(); }
+    if (e.touches.length !== 2) return;
+    var p = pair(e.touches), s = touch.s;
+    if (p.id1 !== s.id1 || p.id2 !== s.id2) return;
+    var dy1 = p.y1 - s.y1, dy2 = p.y2 - s.y2, up = (dy1 + dy2) / 2, side = (p.x1 - s.x1 + p.x2 - s.x2) / 2;
+    var spread = p.dist - s.dist, twist = turn(s.ang, p.ang);
+    if (!touch.mode) {
+      var level = Math.abs(Math.sin(s.ang * Math.PI / 180)) < 0.71; // 두 손가락이 좌우로 놓인 상태
+      if (level && dy1 * dy2 > 0 && Math.min(Math.abs(dy1), Math.abs(dy2)) > 8 && Math.abs(up) > 14 &&
+        Math.abs(up) > 2 * Math.abs(side) && Math.abs(spread) < 0.6 * Math.abs(up)) {
+        touch.mode = "tilt";
+        touch.base = up;
+        naverGestures(false);
+        e.stopImmediatePropagation(); if (e.cancelable) e.preventDefault();
+      } else if (Math.abs(spread) > 20 || Math.abs(twist) > 8) touch.mode = "pinch";
+      else return;
+    }
+    if (touch.mode === "tilt") {
+      var t = Math.round(Math.max(0, Math.min(60, touch.tilt - (up - touch.base) * 0.3)));
+      if (t <= 0) { touch.base = up; touch.tilt = 0; touch.rot = 0; }
+      camera(t, Math.round(touch.rot));
+    } else {
+      // 확대·축소 중의 작은 비틀림은 무시한다. 15° 를 넘기면 그때부터 손가락을 따라 돈다
+      if (!touch.spin) {
+        if (Math.abs(twist) <= 15 || lastGl.getPitch() <= 0.5) return;
+        touch.spin = true;
+        touch.base = twist;
+        touch.rot = lastGl.getBearing();
+      }
+      var r = Math.round(turn(0, touch.rot - (twist - touch.base)));
+      camera(Math.round(lastGl.getPitch()), r);
+    }
+  }
+  function touchEnd(e) {
+    if (!touch) return;
+    if (e.touches.length > 0) return; // 손가락을 모두 뗀 뒤에 정리한다
+    var d = touch;
+    touch = null;
+    if (d.mode === "tilt") naverGestures(true);
+    if (d.mode === "tilt" || d.spin) endSoon(150);
+  }
+  window.addEventListener("touchstart", touchBegin, { capture: true, passive: true });
+  window.addEventListener("touchmove", touchMove, { capture: true, passive: false });
+  window.addEventListener("touchend", touchEnd, { capture: true, passive: true });
+  window.addEventListener("touchcancel", touchEnd, { capture: true, passive: true });
+  // 기울이는 동안에는 지도가 같은 손가락을 이동·확대로 받지 않게 한다
+  window.addEventListener("pointermove", function (e) {
+    if (e.pointerType === "touch" && touch && touch.mode === "tilt") e.stopImmediatePropagation();
   }, true);
 
   var backTilt = 55; // 2D 로 돌아가기 전의 3D 기울기(회전은 되살리지 않는다)
