@@ -1,4 +1,4 @@
-// 홍부 3D 시험판(hongbu3d.html) 전용: 네이버 GL 지도 위에 건물 입체·음영·높이 색 띠를 얹는다(3D 에서는 땅도 실제 비율로 솟는다)
+// 홍부 3D 시험판(hongbu3d.html) 전용: 네이버 GL 지도 위에 건물 입체·음영·높이 색 띠를 얹는다(3D 에서는 땅도 솟는다)
 (function () {
   "use strict";
   var DEM = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png";
@@ -6,18 +6,21 @@
   var BANDS = [[0, "#e4efd8"], [20, "#cfe5ae"], [35, "#f1e89c"], [50, "#f6d07a"], [65, "#eeb062"], [80, "#dd8d52"], [100, "#c26d49"], [130, "#9c5443"]];
   // 자연색 바탕의 땅 색: 낮은 곳은 회베이지, 높은 곳으로 갈수록 은은하게 짙어진다
   var NATURAL = [[0, "#e6e3da"], [30, "#dedacd"], [70, "#cfcab6"], [120, "#bbb59d"], [200, "#a39e86"]];
-  var opt = { theme: true, bld: true, shade: true, band: false, alpha: 0.8, color: false, exag: 1 };
+  var opt = { theme: true, bld: true, shade: true, band: false, alpha: 0.8, color: false, exag: 1.4 };
+  var MAXTILT = 75; // 지도 기본 한도(60°)보다 눕혀 지상에 가까운 시점에서 경사가 보이게 한다
+  var HOME = 65; // 3D 로 들어갈 때와 기울기 초기화 때의 기울기
   var lastGl = null, relief = null, reliefBusy = false, reliefAgain = false, reliefTimer = 0;
   var lite = true, moving = false, endTimer = 0, frame = 0, hiddenPane = null;
   var touch = null; // 두 손가락 조작 상태
 
   var css = document.createElement("style");
   css.textContent =
-    "#h3bar{position:fixed;right:10px;bottom:40px;z-index:10055;display:flex;gap:6px}" +
+    "#h3bar{position:fixed;right:10px;bottom:40px;z-index:10055;display:flex;gap:6px;align-items:flex-end}" +
+    "#h3col{display:flex;flex-direction:column;align-items:center;gap:6px}#h3bar #h3home{display:none;white-space:nowrap}" +
     "#h3bar button{height:36px;padding:0 12px;border:0;border-radius:18px;background:#fff;color:#2f4b6e;font-weight:700;font-size:13px;box-shadow:0 2px 8px rgba(0,0,0,.35);cursor:pointer}" +
     "#h3bar #h3btn{display:flex;gap:2px;align-items:center;padding:3px}" +
     "#h3btn span{display:block;min-width:34px;line-height:30px;border-radius:15px;text-align:center}#h3btn span.on{background:#2f4b6e;color:#fff}" +
-    "#h3pan{position:fixed;right:10px;bottom:84px;z-index:10061;width:236px;max-height:calc(100vh - 160px);overflow:auto;padding:10px 12px;border-radius:10px;background:#fff;color:#222;font-size:12px;line-height:1.5;box-shadow:0 4px 18px rgba(0,0,0,.35);display:none;text-align:left}" +
+    "#h3pan{position:fixed;right:10px;bottom:84px;z-index:10061;width:236px;max-height:calc(100vh - 200px);overflow:auto;padding:10px 12px;border-radius:10px;background:#fff;color:#222;font-size:12px;line-height:1.5;box-shadow:0 4px 18px rgba(0,0,0,.35);display:none;text-align:left}" +
     "#h3pan label{display:block;margin:3px 0;font-weight:400}#h3pan input[type=range]{width:100%;margin:0}" +
     "#h3pan button{margin:2px 4px 2px 0;padding:5px 10px;border:1px solid #bbb;border-radius:6px;background:#f6f6f6;cursor:pointer;font-size:12px}" +
     "#h3leg{display:none;flex-wrap:wrap;gap:2px 8px}#h3leg i{display:inline-block;width:11px;height:11px;margin-right:3px;vertical-align:-1px}" +
@@ -26,15 +29,16 @@
 
   var bar = document.createElement("div");
   bar.id = "h3bar";
-  bar.innerHTML = '<button type="button" id="h3btn" title="2D / 3D 전환"><span data-v="2" class="on">2D</span><span data-v="3">3D</span></button>' +
+  bar.innerHTML = '<div id="h3col"><button type="button" id="h3home" title="회전과 기울기를 처음 상태로">기울기 초기화</button>' +
+    '<button type="button" id="h3btn" title="2D / 3D 전환"><span data-v="2" class="on">2D</span><span data-v="3">3D</span></button></div>' +
     '<button type="button" id="h3set" title="3D 설정">⚙</button>';
   var pan = document.createElement("div");
   pan.id = "h3pan";
   pan.innerHTML =
-    '<label>기울기 <span id="h3tv">0</span>°<input type="range" data-h3="h3tilt" min="0" max="60" step="1" value="0"></label>' +
+    '<label>기울기 <span id="h3tv">0</span>°<input type="range" data-h3="h3tilt" min="0" max="' + MAXTILT + '" step="1" value="0"></label>' +
     '<label>회전 <span id="h3rv">0</span>°<input type="range" data-h3="h3rot" min="-180" max="180" step="1" value="0"></label>' +
     '<button type="button" data-h3="h3rreset">회전 초기화</button>' +
-    '<label>언덕 높이 <span id="h3xv">1.0</span>배<input type="range" data-h3="h3exag" min="1" max="3" step="0.1" value="1"></label>' +
+    '<label>언덕 높이 <span id="h3xv">1.4</span>배<input type="range" data-h3="h3exag" min="1" max="3" step="0.1" value="1.4"></label>' +
     '<label><input type="checkbox" data-h3="h3lite" checked> 움직이는 동안 가볍게(마커 잠시 숨김)</label>' +
     '<label><input type="checkbox" data-h3="h3theme" checked> 자연색 바탕(옥수동 시험 페이지 색감)</label>' +
     '<label><input type="checkbox" data-h3="h3bld" checked> 건물 입체</label>' +
@@ -69,13 +73,22 @@
     return undefined;
   }
 
-  // 지형: 3D 에서만 올린다(기본 실제 비율 1배, 설정에서 과장). 같은 값을 다시 넣으면 지형을 새로 만들기 때문에 바뀔 때만 부른다
+  // 지형: 3D 에서만 올린다(기본 1.4배, 설정에서 1배 = 실제 비율). 같은 값을 다시 넣으면 지형을 새로 만들기 때문에 바뀔 때만 부른다
   var terOn = 0; // 지금 올라가 있는 배율(0 = 평평)
   function showTerrain(gl, three) {
     var x = three ? opt.exag : 0;
     if (!gl.setTerrain || !gl.getSource("h3-dem") || x === terOn) return;
     gl.setTerrain(x ? { source: "h3-dem", exaggeration: x } : null);
     terOn = x;
+  }
+
+  function unlockTilt(gl) {
+    attempt("기울기 한도", function () { if (gl.transform && gl.transform._maxPitch < MAXTILT) gl.transform._maxPitch = MAXTILT; });
+  }
+  // 많이 눕히면 지평선 위가 비므로 지도 뒤에 하늘색을 깐다
+  function sky(gl, three) {
+    var el = gl.getContainer && gl.getContainer();
+    if (el) el.style.background = three ? "linear-gradient(#8fbce8,#e4f0f9 22%,#e6e3da 45%)" : "";
   }
 
   function ensure(gl) {
@@ -113,7 +126,7 @@
     add({ id: "h3-school", type: "fill", "source-layer": "landuse", filter: cls(["school", "kindergarten", "college", "university"]), paint: { "fill-color": "#cdbf9f", "fill-opacity": 0.7 } });
     attempt("음영", function () {
       if (!gl.getSource("h3-shade-dem")) gl.addSource("h3-shade-dem", { type: "raster-dem", tiles: [DEM], tileSize: 256, maxzoom: 14, encoding: "terrarium" });
-      gl.addLayer({ id: "h3-shade", type: "hillshade", source: "h3-shade-dem", paint: { "hillshade-exaggeration": 0.6, "hillshade-illumination-direction": 315, "hillshade-illumination-anchor": "map",
+      gl.addLayer({ id: "h3-shade", type: "hillshade", source: "h3-shade-dem", paint: { "hillshade-exaggeration": 0.75, "hillshade-illumination-direction": 315, "hillshade-illumination-anchor": "map",
         "hillshade-shadow-color": "#38342c", "hillshade-highlight-color": "#fbf8ee", "hillshade-accent-color": "#5c5644" } }, before);
     });
     add({ id: "h3-water", type: "fill", "source-layer": "water", paint: { "fill-color": "#8fadbd", "fill-opacity": 1 } });
@@ -147,6 +160,8 @@
     var gl = lastGl;
     if (!gl) return;
     var three = gl.getPitch() > 0.5; // 평면(기울기 0)에서는 얹은 것을 모두 숨겨 원래 지도처럼 보인다
+    unlockTilt(gl);
+    attempt("하늘", function () { sky(gl, three); });
     attempt("건물 표시", function () { if (gl.getLayer("h3-bld")) gl.setLayoutProperty("h3-bld", "visibility", three && opt.bld ? "visible" : "none"); });
     attempt("지형 표시", function () { showTerrain(gl, three); });
     attempt("바탕 표시", function () { showTheme(gl, three); });
@@ -563,6 +578,7 @@
     if (!frame) frame = requestAnimationFrame(function () {
       frame = 0;
       attempt("기울기", function () {
+        if (lastGl) unlockTilt(lastGl);
         var t = +$("h3tilt").value, r = +$("h3rot").value;
         if (lastGl) lastGl.jumpTo({ pitch: t, bearing: r });
         else { window.map.setTilt(t); window.map.setRotation(r); }
@@ -605,7 +621,7 @@
       drag.on = true;
     }
     window.__h3SuppressRight = Infinity;
-    var tilt = Math.round(Math.max(0, Math.min(60, drag.tilt - dy * 0.3)));
+    var tilt = Math.round(Math.max(0, Math.min(MAXTILT, drag.tilt - dy * 0.3)));
     // 위아래로 기울이다 손이 옆으로 조금 흐르는 것은 회전으로 치지 않는다(40px 여유)
     var side = dx > 40 ? dx - 40 : dx < -40 ? dx + 40 : 0;
     var rot = Math.round(((drag.rot + side * 0.35 + 540) % 360 + 360) % 360 - 180);
@@ -638,6 +654,8 @@
     // 지도가 손가락을 따라 돌게: 움직이는 손가락이 댄 손가락보다 아래에 있으면 방향이 반대
     touch.sign = (mover === 1 ? p.y1 - p.y2 : p.y2 - p.y1) > 40 ? 1 : -1;
     mark(p);
+    // 곧바로 확대·축소로 판명되면 되돌릴 각도
+    touch.back = { tilt: touch.tilt, rot: touch.rot, at: Date.now() };
   }
   function spot(p) { return touch.mover === 1 ? { x: p.x1, y: p.y1 } : { x: p.x2, y: p.y2 }; }
   function mark(p) { var q = spot(p); touch.ax = touch.lx = q.x; touch.ay = touch.ly = q.y; }
@@ -671,10 +689,15 @@
       var m1 = Math.sqrt(dx1 * dx1 + dy1 * dy1), m2 = Math.sqrt(dx2 * dx2 + dy2 * dy2);
       var far = Math.max(m1, m2), near = Math.min(m1, m2);
       if (near >= 14) { touch.mode = "pinch"; return; } // 두 손가락이 모두 움직이면 지도의 확대·이동
-      if (far <= 24 || near > 0.4 * far) return;
+      if (far <= 32 || near > 0.3 * far) return;
       // 하나는 대고 있고 하나만 미는 중: 위아래 = 기울기, 좌우 = 회전
       var mover = m1 > m2 ? 1 : 2;
-      var up = Math.abs(mover === 1 ? dy1 : dy2) >= Math.abs(mover === 1 ? dx1 : dx2);
+      var mx = mover === 1 ? dx1 : dx2, my = mover === 1 ? dy1 : dy2;
+      // 비스듬한 방향으로 두 손가락 사이를 좁히거나 벌리는 것은 확대·축소다
+      var slant = Math.min(Math.abs(mx), Math.abs(my)) > 0.6 * Math.max(Math.abs(mx), Math.abs(my));
+      var lx = s.x2 - s.x1, ly = s.y2 - s.y1;
+      if (slant && Math.abs(mx * lx + my * ly) > 0.8 * far * Math.sqrt(lx * lx + ly * ly)) { touch.mode = "pinch"; return; }
+      var up = Math.abs(my) >= Math.abs(mx);
       if (!up && lastGl.getPitch() <= 0.5) { touch.mode = "pinch"; return; }
       touch.mode = up ? "tilt" : "spin";
       touch.tilt = lastGl.getPitch();
@@ -685,6 +708,15 @@
       return;
     }
     if (!engaged()) return;
+    // 댄 손가락까지 움직이기 시작하면 확대·축소로 보고 조작을 지도에 돌려준다
+    var hx = touch.mover === 1 ? p.x2 - s.x2 : p.x1 - s.x1, hy = touch.mover === 1 ? p.y2 - s.y2 : p.y1 - s.y1;
+    if (Math.sqrt(hx * hx + hy * hy) > 22) {
+      touch.mode = "pinch";
+      if (Date.now() - touch.back.at < 800) camera(Math.round(touch.back.tilt), Math.round(touch.back.rot));
+      naverGestures(true);
+      endSoon(150);
+      return;
+    }
     var q = spot(p), gx = q.x - touch.ax, gy = q.y - touch.ay;
     if (touch.fresh) {
       if (Math.sqrt(gx * gx + gy * gy) <= 14) return;
@@ -693,16 +725,19 @@
       mark(p);
       return;
     }
-    // 손가락을 떼지 않고 방향을 바꾸면 기울기와 회전을 오간다
-    var along = touch.mode === "tilt" ? gy : gx, across = touch.mode === "tilt" ? gx : gy;
-    if (Math.abs(along) > 12) { touch.ax = q.x; touch.ay = q.y; }
-    else if (Math.abs(across) > 28) {
-      touch.mode = touch.mode === "tilt" ? "spin" : "tilt";
-      mark(p);
-      return;
+    // 손가락을 떼지 않고 방향을 바꾸면 기울기와 회전을 오간다: 짧은 구간마다 움직인 방향을 본다(비스듬히 밀어도 가까운 쪽)
+    if (Math.sqrt(gx * gx + gy * gy) > 22) {
+      var along = touch.mode === "tilt" ? gy : gx, across = touch.mode === "tilt" ? gx : gy;
+      if (Math.abs(across) > Math.abs(along) * 1.15) {
+        touch.mode = touch.mode === "tilt" ? "spin" : "tilt";
+        mark(p);
+        return;
+      }
+      touch.ax = q.x;
+      touch.ay = q.y;
     }
     if (touch.mode === "tilt") {
-      touch.tilt = Math.max(0, Math.min(60, touch.tilt - (q.y - touch.ly) * 0.3));
+      touch.tilt = Math.max(0, Math.min(MAXTILT, touch.tilt - (q.y - touch.ly) * 0.3));
       if (touch.tilt <= 0.5) touch.rot = 0;
     } else if (touch.tilt > 0.5) touch.rot = turn(0, touch.rot + touch.sign * (q.x - touch.lx) * 0.35);
     touch.lx = q.x;
@@ -725,8 +760,10 @@
     if (e.pointerType === "touch" && touch && touch.mode !== "pinch") e.stopImmediatePropagation();
   }, true);
 
-  var backTilt = 55; // 2D 로 돌아가기 전의 3D 기울기(회전은 되살리지 않는다)
+  var backTilt = HOME; // 2D 로 돌아가기 전의 3D 기울기(회전은 되살리지 않는다)
   function syncBar(three) {
+    $("h3home").style.display = three ? "block" : "none";
+    pan.style.bottom = three ? "126px" : "84px";
     Array.prototype.forEach.call(bar.querySelectorAll("#h3btn span"), function (el) { el.className = (el.getAttribute("data-v") === "3") === three ? "on" : ""; });
   }
   $("h3btn").onclick = function () {
@@ -738,6 +775,7 @@
       camera(backTilt, 0);
     }
   };
+  $("h3home").onclick = function () { backTilt = HOME; camera(HOME, 0); };
   $("h3color").onchange = function () { opt.color = this.checked; apply(); };
   $("h3rreset").onclick = function () { camera(lastGl ? Math.round(lastGl.getPitch()) : +$("h3tilt").value, 0); };
   $("h3set").onclick = function () { pan.style.display = pan.style.display === "block" ? "none" : "block"; };
