@@ -6,7 +6,9 @@
   var BANDS = [[0, "#e4efd8"], [20, "#cfe5ae"], [35, "#f1e89c"], [50, "#f6d07a"], [65, "#eeb062"], [80, "#dd8d52"], [100, "#c26d49"], [130, "#9c5443"]];
   // 자연색 바탕의 땅 색: 낮은 곳은 회베이지, 높은 곳으로 갈수록 은은하게 짙어진다
   var NATURAL = [[0, "#e6e3da"], [30, "#dedacd"], [70, "#cfcab6"], [120, "#bbb59d"], [200, "#a39e86"]];
-  var opt = { theme: true, bld: true, shade: true, band: false, alpha: 0.8, color: false, exag: 1.4 };
+  var opt = { theme: true, bld: true, shade: true, band: false, alpha: 0.8, color: true, exag: 1.4 };
+  var COLORKEY = "hongbu3d.color"; // 단지별 색 구분: 기본 켬, 마지막으로 고른 값을 기억한다
+  try { if (localStorage.getItem(COLORKEY) === "0") opt.color = false; } catch (e) { }
   var MAXTILT = 75; // 지도 기본 한도(60°)보다 눕혀 지상에 가까운 시점에서 경사가 보이게 한다
   var HOME = 65; // 3D 로 들어갈 때와 기울기 초기화 때의 기울기
   var lastGl = null, relief = null, reliefBusy = false, reliefAgain = false, reliefTimer = 0;
@@ -644,6 +646,27 @@
   function turn(from, to) { return ((to - from + 540) % 360 + 360) % 360 - 180; }
   function naverGestures(on) {
     attempt("터치", function () { window.map.setOptions({ draggable: on, pinchZoom: on }); });
+    if (!on) noTapZoom();
+  }
+  // 손가락 움직임을 지도에 넘기지 않으면 지도는 손을 뗄 때 "두 손가락 톡"으로 알고 확대한다 → 잠시 꺼 둔다
+  var tapSaved = null, tapTimer = 0;
+  function noTapZoom() {
+    clearTimeout(tapTimer);
+    if (tapSaved) return;
+    attempt("톡 확대 끄기", function () {
+      var m = window.map, was = function (k) { return !!(m.getOptions && m.getOptions(k)); };
+      tapSaved = { disableTwoFingerTapZoom: was("disableTwoFingerTapZoom"), disableDoubleTapZoom: was("disableDoubleTapZoom") };
+      m.setOptions({ disableTwoFingerTapZoom: true, disableDoubleTapZoom: true });
+    });
+  }
+  function tapZoomLater() {
+    if (!tapSaved) return;
+    clearTimeout(tapTimer);
+    tapTimer = setTimeout(function () {
+      var o = tapSaved;
+      tapSaved = null;
+      attempt("톡 확대 되돌리기", function () { window.map.setOptions(o); });
+    }, 700);
   }
   function engaged() { return !!touch && (touch.mode === "tilt" || touch.mode === "spin"); }
   // 움직이는 손가락을 정하고 지금 위치를 기준점으로 삼는다
@@ -688,6 +711,7 @@
       var dx1 = p.x1 - s.x1, dy1 = p.y1 - s.y1, dx2 = p.x2 - s.x2, dy2 = p.y2 - s.y2;
       var m1 = Math.sqrt(dx1 * dx1 + dy1 * dy1), m2 = Math.sqrt(dx2 * dx2 + dy2 * dy2);
       var far = Math.max(m1, m2), near = Math.min(m1, m2);
+      if (far > 10) noTapZoom();
       if (near >= 14) { touch.mode = "pinch"; return; } // 두 손가락이 모두 움직이면 지도의 확대·이동
       if (far <= 32 || near > 0.3 * far) return;
       // 하나는 대고 있고 하나만 미는 중: 위아래 = 기울기, 좌우 = 회전
@@ -745,8 +769,9 @@
     camera(Math.round(touch.tilt), Math.round(touch.rot));
   }
   function touchEnd(e) {
-    if (!touch) return;
     if (e.touches.length > 0) return; // 손가락을 모두 뗀 뒤에 정리한다
+    tapZoomLater();
+    if (!touch) return;
     var d = touch;
     touch = null;
     if (d.mode === "tilt" || d.mode === "spin") { naverGestures(true); endSoon(150); }
@@ -776,7 +801,12 @@
     }
   };
   $("h3home").onclick = function () { backTilt = HOME; camera(HOME, 0); };
-  $("h3color").onchange = function () { opt.color = this.checked; apply(); };
+  $("h3color").checked = opt.color;
+  $("h3color").onchange = function () {
+    opt.color = this.checked;
+    try { localStorage.setItem(COLORKEY, opt.color ? "1" : "0"); } catch (e) { }
+    apply();
+  };
   $("h3rreset").onclick = function () { camera(lastGl ? Math.round(lastGl.getPitch()) : +$("h3tilt").value, 0); };
   $("h3set").onclick = function () { pan.style.display = pan.style.display === "block" ? "none" : "block"; };
   $("h3tilt").oninput = function () { camera(+this.value, +$("h3rot").value); };
