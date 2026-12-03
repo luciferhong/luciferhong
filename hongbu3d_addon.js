@@ -505,7 +505,9 @@
     }
     window.__h3SuppressRight = Infinity;
     var tilt = Math.round(Math.max(0, Math.min(60, drag.tilt - dy * 0.3)));
-    var rot = Math.round(((drag.rot + dx * 0.35 + 540) % 360 + 360) % 360 - 180);
+    // 위아래로 기울이다 손이 옆으로 조금 흐르는 것은 회전으로 치지 않는다(40px 여유)
+    var side = dx > 40 ? dx - 40 : dx < -40 ? dx + 40 : 0;
+    var rot = Math.round(((drag.rot + side * 0.35 + 540) % 360 + 360) % 360 - 180);
     if (tilt <= 0) { drag.x = e.clientX; drag.rot = 0; } // 끌다가 다시 눕히면 회전 0 에서 시작
     camera(tilt, rot);
   }, true);
@@ -516,17 +518,17 @@
     if (Date.now() < (window.__h3SuppressRight || 0)) { e.preventDefault(); e.stopImmediatePropagation(); }
   }, true);
 
-  var back = { tilt: 55, rot: 0 }; // 2D 로 돌아가기 전의 3D 각도
+  var backTilt = 55; // 2D 로 돌아가기 전의 3D 기울기(회전은 되살리지 않는다)
   function syncBar(three) {
     Array.prototype.forEach.call(bar.querySelectorAll("#h3btn span"), function (el) { el.className = (el.getAttribute("data-v") === "3") === three ? "on" : ""; });
   }
   $("h3btn").onclick = function () {
     if (lastGl && lastGl.getPitch() > 0.5) {
-      back = { tilt: Math.round(lastGl.getPitch()), rot: Math.round(lastGl.getBearing()) };
+      backTilt = Math.round(lastGl.getPitch());
       camera(0, 0);
     } else {
       attempt("확대", function () { if (window.map.getZoom() < 15) window.map.setZoom(15); });
-      camera(back.tilt, back.rot);
+      camera(backTilt, 0);
     }
   };
   $("h3color").onchange = function () { opt.color = this.checked; apply(); };
@@ -534,6 +536,8 @@
   $("h3set").onclick = function () { pan.style.display = pan.style.display === "block" ? "none" : "block"; };
   $("h3tilt").oninput = function () { camera(+this.value, +$("h3rot").value); };
   $("h3rot").oninput = function () { camera(+$("h3tilt").value, +this.value); };
+  // 마우스로 만진 슬라이더에 초점이 남으면 나중에 누른 화살표 키가 지도를 돌린다
+  $("h3tilt").onpointerup = $("h3rot").onpointerup = function () { this.blur(); };
   // 끄는 동안에는 숫자만 바꾸고, 손을 뗄 때 지형을 한 번만 다시 만든다
   $("h3exag").oninput = function () { $("h3xv").textContent = (+this.value).toFixed(1); };
   $("h3exag").onchange = function () { opt.exag = +this.value; apply(); };
