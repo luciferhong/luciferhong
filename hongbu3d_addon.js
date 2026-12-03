@@ -682,7 +682,12 @@
   }
   function spot(p) { return touch.mover === 1 ? { x: p.x1, y: p.y1 } : { x: p.x2, y: p.y2 }; }
   function mark(p) { var q = spot(p); touch.ax = touch.lx = q.x; touch.ay = touch.ly = q.y; }
+  // 확대·축소는 두 손가락이 거의 같이 닿자마자 움직인다. 기울기·회전은 대고 있는 손가락이 먼저 자리를 잡은 것만 인정한다
+  var HOLD = 250, downAt = {};
+  function clock(e) { return e.timeStamp || Date.now(); }
   function touchBegin(e) {
+    var list = e.changedTouches || e.touches;
+    for (var i = 0; i < list.length; i++) downAt[list[i].identifier] = clock(e);
     if (engaged()) {
       // 댄 손가락은 둔 채 다른 손가락만 뗐다가 다시 댄 경우: 이어서 조작한다
       if (e.touches.length !== 2) return;
@@ -711,11 +716,12 @@
       var dx1 = p.x1 - s.x1, dy1 = p.y1 - s.y1, dx2 = p.x2 - s.x2, dy2 = p.y2 - s.y2;
       var m1 = Math.sqrt(dx1 * dx1 + dy1 * dy1), m2 = Math.sqrt(dx2 * dx2 + dy2 * dy2);
       var far = Math.max(m1, m2), near = Math.min(m1, m2);
-      if (far > 10) noTapZoom();
+      if (far > 10) { if (!touch.movedAt) touch.movedAt = clock(e); noTapZoom(); }
       if (near >= 14) { touch.mode = "pinch"; return; } // 두 손가락이 모두 움직이면 지도의 확대·이동
       if (far <= 32 || near > 0.3 * far) return;
       // 하나는 대고 있고 하나만 미는 중: 위아래 = 기울기, 좌우 = 회전
       var mover = m1 > m2 ? 1 : 2;
+      if (touch.movedAt - downAt[mover === 1 ? s.id2 : s.id1] < HOLD) { touch.mode = "pinch"; return; }
       var mx = mover === 1 ? dx1 : dx2, my = mover === 1 ? dy1 : dy2;
       // 비스듬한 방향으로 두 손가락 사이를 좁히거나 벌리는 것은 확대·축소다
       var slant = Math.min(Math.abs(mx), Math.abs(my)) > 0.6 * Math.max(Math.abs(mx), Math.abs(my));
