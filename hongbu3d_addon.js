@@ -44,7 +44,7 @@
     '<label>색 띠 진하기<input type="range" data-h3="h3alpha" min="0.15" max="1" step="0.05" value="0.8"></label>' +
     '<div id="h3leg">' + BANDS.map(function (b) { return "<span><i style=\"background:" + b[1] + "\"></i>" + b[0] + "m~</span>"; }).join("") + "</div>" +
     '<div style="margin-top:6px;color:#666">지도에서 <b>우클릭한 채 끌기</b>: 좌우 = 회전, 위아래 = 기울기</div>' +
-    '<div style="margin-top:4px;color:#666">터치: <b>두 손가락을 나란히 위아래로</b> = 기울기, <b>두 손가락 비틀기</b> = 회전</div>' +
+    '<div style="margin-top:4px;color:#666">터치: <b>두 손가락을 나란히 위아래로</b> = 기울기, <b>한 손가락을 대고 다른 손가락을 좌우로</b> = 회전</div>' +
     '<div style="margin-top:6px;color:#666">지형·건물·음영은 3D 에서만 보입니다.<br>언덕에서는 홍부 마커가 건물과 어긋나 보일 수 있습니다.<br>건물: OpenStreetMap · OpenFreeMap / 높이: AWS Terrain Tiles</div>' +
     '<div id="h3msg"></div>';
   document.body.appendChild(bar);
@@ -442,7 +442,7 @@
   function endSoon(ms) {
     clearTimeout(endTimer);
     endTimer = setTimeout(function () {
-      if (!moving || (drag && drag.on) || (touch && touch.mode)) return; // 끄는 중에는 손을 뗄 때까지 기다린다
+      if (!moving || (drag && drag.on) || (touch && (touch.mode === "tilt" || touch.mode === "spin"))) return; // 끄는 중에는 손을 뗄 때까지 기다린다
       moving = false;
       window.__h3Moving = false;
       showMarkers(true);
@@ -520,7 +520,7 @@
     if (Date.now() < (window.__h3SuppressRight || 0)) { e.preventDefault(); e.stopImmediatePropagation(); }
   }, true);
 
-  // 터치: 두 손가락을 나란히 위아래로 = 기울기, 비틀기 = 회전(확대·축소와 함께 가능)
+  // 터치: 두 손가락을 나란히 위아래로 = 기울기, 한 손가락을 대고 다른 손가락을 좌우로 = 회전, 그 밖에는 지도의 확대·이동
   function pair(list) {
     var a = list[0], b = list[1], dx = b.clientX - a.clientX, dy = b.clientY - a.clientY;
     return { x1: a.clientX, y1: a.clientY, x2: b.clientX, y2: b.clientY, id1: a.identifier, id2: b.identifier,
@@ -537,41 +537,48 @@
     var box = document.getElementById("map");
     if (!box || !box.contains(e.touches[0].target) || !box.contains(e.touches[1].target)) return;
     var p = pair(e.touches);
-    touch = { s: p, mode: "", base: 0, tilt: lastGl.getPitch(), rot: lastGl.getBearing(), spin: false };
+    touch = { s: p, mode: "", base: 0, tilt: lastGl.getPitch(), rot: lastGl.getBearing(), mover: 0, sign: 1 };
   }
+  function hold(e) { e.stopImmediatePropagation(); if (e.cancelable) e.preventDefault(); }
   function touchMove(e) {
     if (!touch) return;
-    if (touch.mode === "tilt") { e.stopImmediatePropagation(); if (e.cancelable) e.preventDefault(); }
+    // 어떤 동작인지 정해지기 전과 기울기·회전 중에는 지도에 손가락 움직임을 넘기지 않는다
+    if (touch.mode !== "pinch") hold(e);
     if (e.touches.length !== 2) return;
     var p = pair(e.touches), s = touch.s;
     if (p.id1 !== s.id1 || p.id2 !== s.id2) return;
-    var dy1 = p.y1 - s.y1, dy2 = p.y2 - s.y2, up = (dy1 + dy2) / 2, side = (p.x1 - s.x1 + p.x2 - s.x2) / 2;
-    var spread = p.dist - s.dist, twist = turn(s.ang, p.ang);
+    var dx1 = p.x1 - s.x1, dy1 = p.y1 - s.y1, dx2 = p.x2 - s.x2, dy2 = p.y2 - s.y2;
+    var up = (dy1 + dy2) / 2, side = (dx1 + dx2) / 2, spread = p.dist - s.dist;
     if (!touch.mode) {
+      var m1 = Math.sqrt(dx1 * dx1 + dy1 * dy1), m2 = Math.sqrt(dx2 * dx2 + dy2 * dy2);
       var level = Math.abs(Math.sin(s.ang * Math.PI / 180)) < 0.71; // 두 손가락이 좌우로 놓인 상태
-      if (level && dy1 * dy2 > 0 && Math.min(Math.abs(dy1), Math.abs(dy2)) > 8 && Math.abs(up) > 14 &&
-        Math.abs(up) > 2 * Math.abs(side) && Math.abs(spread) < 0.6 * Math.abs(up)) {
+      var lifting = level && dy1 * dy2 > 0 && Math.abs(up) > 2 * Math.abs(side) && Math.abs(spread) < 0.6 * Math.abs(up);
+      var mover = m1 < 10 && m2 >= 10 ? 2 : m2 < 10 && m1 >= 10 ? 1 : 0; // 하나는 대고 있고 하나만 움직이는 중
+      var mx = mover === 1 ? dx1 : dx2, my = mover === 1 ? dy1 : dy2;
+      if (lifting && Math.min(Math.abs(dy1), Math.abs(dy2)) > 8 && Math.abs(up) > 14) {
         touch.mode = "tilt";
         touch.base = up;
-        naverGestures(false);
-        e.stopImmediatePropagation(); if (e.cancelable) e.preventDefault();
-      } else if (Math.abs(spread) > 20 || Math.abs(twist) > 8) touch.mode = "pinch";
-      else return;
+      } else if (mover && Math.abs(mx) > 24 && Math.abs(mx) > 1.2 * Math.abs(my) && lastGl.getPitch() > 0.5) {
+        touch.mode = "spin";
+        touch.mover = mover;
+        touch.base = mx;
+        touch.rot = lastGl.getBearing();
+        // 지도가 손가락을 따라 돌게: 움직이는 손가락이 댄 손가락보다 아래에 있으면 방향이 반대
+        touch.sign = (mover === 1 ? s.y1 - s.y2 : s.y2 - s.y1) > 40 ? 1 : -1;
+      } else if ((m1 > 10 && m2 > 10 && !lifting) || (Math.abs(spread) > 24 && !(mover && Math.abs(mx) > 1.2 * Math.abs(my) && lastGl.getPitch() > 0.5))) {
+        touch.mode = "pinch";
+        return;
+      } else return;
+      naverGestures(false);
+      hold(e);
     }
     if (touch.mode === "tilt") {
       var t = Math.round(Math.max(0, Math.min(60, touch.tilt - (up - touch.base) * 0.3)));
-      if (t <= 0) { touch.base = up; touch.tilt = 0; touch.rot = 0; }
-      camera(t, Math.round(touch.rot));
-    } else {
-      // 확대·축소 중의 작은 비틀림은 무시한다. 15° 를 넘기면 그때부터 손가락을 따라 돈다
-      if (!touch.spin) {
-        if (Math.abs(twist) <= 15 || lastGl.getPitch() <= 0.5) return;
-        touch.spin = true;
-        touch.base = twist;
-        touch.rot = lastGl.getBearing();
-      }
-      var r = Math.round(turn(0, touch.rot - (twist - touch.base)));
-      camera(Math.round(lastGl.getPitch()), r);
+      if (t <= 0) { touch.base = up; touch.tilt = 0; }
+      camera(t, Math.round(lastGl.getBearing()));
+    } else if (touch.mode === "spin") {
+      var moved = (touch.mover === 1 ? dx1 : dx2) - touch.base;
+      camera(Math.round(lastGl.getPitch()), Math.round(turn(0, touch.rot + touch.sign * moved * 0.35)));
     }
   }
   function touchEnd(e) {
@@ -579,16 +586,15 @@
     if (e.touches.length > 0) return; // 손가락을 모두 뗀 뒤에 정리한다
     var d = touch;
     touch = null;
-    if (d.mode === "tilt") naverGestures(true);
-    if (d.mode === "tilt" || d.spin) endSoon(150);
+    if (d.mode === "tilt" || d.mode === "spin") { naverGestures(true); endSoon(150); }
   }
   window.addEventListener("touchstart", touchBegin, { capture: true, passive: true });
   window.addEventListener("touchmove", touchMove, { capture: true, passive: false });
   window.addEventListener("touchend", touchEnd, { capture: true, passive: true });
   window.addEventListener("touchcancel", touchEnd, { capture: true, passive: true });
-  // 기울이는 동안에는 지도가 같은 손가락을 이동·확대로 받지 않게 한다
+  // 기울이거나 돌리는 동안에는 지도가 같은 손가락을 이동·확대로 받지 않게 한다
   window.addEventListener("pointermove", function (e) {
-    if (e.pointerType === "touch" && touch && touch.mode === "tilt") e.stopImmediatePropagation();
+    if (e.pointerType === "touch" && touch && touch.mode !== "pinch") e.stopImmediatePropagation();
   }, true);
 
   var backTilt = 55; // 2D 로 돌아가기 전의 3D 기울기(회전은 되살리지 않는다)
