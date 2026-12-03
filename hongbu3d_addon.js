@@ -44,7 +44,7 @@
     '<label>색 띠 진하기<input type="range" data-h3="h3alpha" min="0.15" max="1" step="0.05" value="0.8"></label>' +
     '<div id="h3leg">' + BANDS.map(function (b) { return "<span><i style=\"background:" + b[1] + "\"></i>" + b[0] + "m~</span>"; }).join("") + "</div>" +
     '<div style="margin-top:6px;color:#666">지도에서 <b>우클릭한 채 끌기</b>: 좌우 = 회전, 위아래 = 기울기</div>' +
-    '<div style="margin-top:4px;color:#666">터치: <b>두 손가락을 나란히 위아래로</b> = 기울기, <b>한 손가락을 대고 다른 손가락을 좌우로</b> = 회전</div>' +
+    '<div style="margin-top:4px;color:#666">터치: <b>한 손가락을 대고</b> 다른 손가락을 <b>위아래로</b> = 기울기, <b>좌우로</b> = 회전</div>' +
     '<div style="margin-top:6px;color:#666">지형·건물·음영은 3D 에서만 보입니다.<br>언덕에서는 홍부 마커가 건물과 어긋나 보일 수 있습니다.<br>건물: OpenStreetMap · OpenFreeMap / 높이: AWS Terrain Tiles</div>' +
     '<div id="h3msg"></div>';
   document.body.appendChild(bar);
@@ -309,6 +309,84 @@
     for (var i = 0; i < ring.length - 1; i++) s += (ring[i][0] - ring[0][0]) * kx * (ring[i + 1][1] - ring[0][1]) * ky - (ring[i + 1][0] - ring[0][0]) * kx * (ring[i][1] - ring[0][1]) * ky;
     return Math.abs(s) / 2;
   }
+  // 건물 타일에 아직 없는 아파트 동: 네이버 지도가 화면용으로 받아 둔 건물 도형(층수 포함)을 읽어 세운다.
+  // 따로 요청하거나 저장하지 않는다
+  function inLL(x, y, ring) {
+    var hit = false;
+    for (var i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      var a = ring[i], b = ring[j];
+      if ((a[1] > y) !== (b[1] > y) && x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0]) hit = !hit;
+    }
+    return hit;
+  }
+  function boxOf(ring) {
+    var b = [999, 999, -999, -999];
+    ring.forEach(function (p) { b[0] = Math.min(b[0], p[0]); b[1] = Math.min(b[1], p[1]); b[2] = Math.max(b[2], p[0]); b[3] = Math.max(b[3], p[1]); });
+    return b;
+  }
+  function tileBox(t) {
+    var n = Math.pow(2, t.z);
+    function lat(y) { return Math.atan(Math.sinh(Math.PI * (1 - 2 * y / n))) * 180 / Math.PI; }
+    return [t.x / n * 360 - 180, lat(t.y + 1), (t.x + 1) / n * 360 - 180, lat(t.y)];
+  }
+  // 타일 가장자리 여유분이 겹치지 않게 도형을 자기 타일 범위로 자른다
+  function clipRing(ring, box) {
+    var out = ring.slice(0, -1);
+    [[0, box[0], 1], [1, box[1], 1], [0, box[2], -1], [1, box[3], -1]].forEach(function (e) {
+      var k = e[0], v = e[1], sign = e[2], next = [];
+      out.forEach(function (p, i) {
+        var q = out[(i + 1) % out.length], a = (p[k] - v) * sign >= 0, b = (q[k] - v) * sign >= 0;
+        if (a) next.push(p);
+        if (a !== b) { var t = (v - p[k]) / (q[k] - p[k]); next.push([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]); }
+      });
+      out = next;
+    });
+    if (out.length < 3) return null;
+    out.push(out[0]);
+    return out;
+  }
+  function addCells(grid, item, box, size) {
+    for (var i = Math.floor(box[0] / size); i <= Math.floor(box[2] / size); i++)
+      for (var j = Math.floor(box[1] / size); j <= Math.floor(box[3] / size); j++) (grid[i + "," + j] || (grid[i + "," + j] = [])).push(item);
+  }
+  function findAt(grid, x, y, size) {
+    var c = grid[Math.floor(x / size) + "," + Math.floor(y / size)] || [];
+    for (var i = 0; i < c.length; i++) if (inLL(x, y, c[i].ring)) return c[i];
+    return null;
+  }
+  function naverApts(gl) {
+    var out = [], seen = {};
+    if (!gl.getSource("sample")) return out;
+    gl.querySourceFeatures("sample", { sourceLayer: "buld_polygon" }).forEach(function (f) {
+      var pr = f.properties || {}, g = f.geometry;
+      if (!/아파트|주상복합/.test(pr.cate2 || "")) return;
+      var polys = g.type === "Polygon" ? [g.coordinates] : g.type === "MultiPolygon" ? g.coordinates : [];
+      var tb = f.tile ? tileBox(f.tile) : null;
+      polys.forEach(function (poly) {
+        var cut = tb ? poly.map(function (r) { return clipRing(r, tb); }) : poly;
+        if (!cut[0] || cut[0].length < 4) return;
+        cut = cut.filter(Boolean);
+        var ring = cut[0], box = boxOf(ring), key = box.map(function (v) { return v.toFixed(6); }).join() + "," + pr.etc;
+        if (seen[key]) return;
+        seen[key] = 1;
+        var x = 0, y = 0, n = ring.length - 1;
+        for (var i = 0; i < n; i++) { x += ring[i][0]; y += ring[i][1]; }
+        out.push({ poly: cut, ring: ring, box: box, x: x / n, y: y / n, floor: +pr.etc || 0 });
+      });
+    });
+    return out;
+  }
+  // 도형 안에 고르게 찍은 점의 20% 넘게가 건물 타일의 건물 위면 이미 그려진 동으로 본다
+  function covered(a, grid, size) {
+    var total = 0, hit = 0, b = a.box;
+    for (var i = 0; i < 7; i++) for (var j = 0; j < 7; j++) {
+      var x = b[0] + (b[2] - b[0]) * (i + 0.5) / 7, y = b[1] + (b[3] - b[1]) * (j + 0.5) / 7;
+      if (!inLL(x, y, a.ring)) continue;
+      total++;
+      if (findAt(grid, x, y, size)) hit++;
+    }
+    return total ? hit > total * 0.2 : !!findAt(grid, a.x, a.y, size);
+  }
   function drawColor() {
     var gl = lastGl;
     if (!gl || !opt.bld || moving || gl.getPitch() <= 0.5 || gl.getZoom() < 13) return;
@@ -326,6 +404,8 @@
     Promise.resolve(__bndGet(list.map(function (a) { return a.id; }))).then(function (recs) {
       if (moving || gl !== lastGl) return;
       var CELL = 0.003, grid = {};
+      var apts = naverApts(gl), aptGrid = {}, osmGrid = {};
+      apts.forEach(function (a) { addCells(aptGrid, a, a.box, CELL); });
       list.forEach(function (a) {
         var rec = recs[String(a.id)];
         if (!rec) return;
@@ -339,12 +419,20 @@
         });
       });
       var feats = [], seenB = {}, sum = 0;
+      function complexAt(x, y) {
+        var c = grid[Math.floor(x / CELL) + "," + Math.floor(y / CELL)] || [];
+        for (var k = 0; k < c.length; k++) if (inside(x, y, c[k].r)) return c[k];
+        return null;
+      }
+      apts.forEach(function (a) { var cx = complexAt(a.x, a.y); if (cx) cx.nv = true; });
+      function plain(h) { return !opt.theme ? "#ddd7cb" : h < 24 ? "#c9c4ba" : "#ede8de"; }
       gl.querySourceFeatures("h3-ofm", { sourceLayer: "building" }).forEach(function (f) {
         var g = f.geometry, pr = f.properties || {};
         var polys = g.type === "Polygon" ? [g.coordinates] : g.type === "MultiPolygon" ? g.coordinates : [];
         polys.forEach(function (poly) {
           var ring = poly[0];
           if (!ring || ring.length < 4) return;
+          if (areaM2(ring) >= 150) addCells(osmGrid, { ring: ring }, boxOf(ring), CELL);
           var x = 0, y = 0, n = ring.length - 1;
           for (var i = 0; i < n; i++) { x += ring[i][0]; y += ring[i][1]; }
           x /= n; y /= n;
@@ -356,17 +444,28 @@
             if (!inside(x, y, cand[k].r)) continue;
             seenB[key] = 1;
             // 경비실 같은 작은 건물(120㎡ 미만)은 올리지 않는다
-            var fix = h <= 5 && cand[k].f > 2 && areaM2(ring) >= 120;
+            // 네이버 동 도형이 겹치면 그 동의 층수를 쓰고, 동 도형이 있는 단지의 나머지 낮은 건물은 올리지 않는다
+            var fix = h <= 5 && areaM2(ring) >= 120, fl = 0;
+            if (fix) { var nv = findAt(aptGrid, x, y, CELL); fl = nv && nv.floor > 2 ? nv.floor : cand[k].nv ? 0 : cand[k].f; }
+            fix = fix && fl > 2;
             if (!fix && !opt.color) break;
-            if (fix) h = cand[k].f * 3;
+            if (fix) h = fl * 3;
             sum += x + y + h;
-            var color = opt.color ? cand[k].c : !opt.theme ? "#ddd7cb" : h < 24 ? "#c9c4ba" : "#ede8de";
+            var color = opt.color ? cand[k].c : plain(h);
             // 지붕 여유 3m: 언덕에서는 덧씌운 입체와 밑의 회색 건물이 바닥 높이를 따로 잡아(특히 타일 경계에 걸친 동) 밑의 지붕이 뚫고 나온다
             feats.push({ type: "Feature", properties: { c: color, h: h + 3, b: +pr.render_min_height || 0 },
               geometry: { type: "Polygon", coordinates: poly.map(function (rr, ri) { return grow(rr, 0.6, ri > 0); }) } });
             break;
           }
         });
+      });
+      apts.forEach(function (a) {
+        if (covered(a, osmGrid, CELL)) return;
+        var cx = complexAt(a.x, a.y), fl = a.floor || (cx && cx.f) || 0;
+        if (fl < 1) return;
+        var h = fl * 3;
+        sum += a.x + a.y + h;
+        feats.push({ type: "Feature", properties: { c: opt.color && cx ? cx.c : plain(h), h: h, b: 0 }, geometry: { type: "Polygon", coordinates: a.poly } });
       });
       var sig = feats.length + ":" + sum.toFixed(4) + (opt.color ? "c" : opt.theme ? "t" : "p");
       if (sig === cxSig && gl.getLayer("h3-cx")) return;
@@ -401,7 +500,7 @@
       cxSig = "";
       lightOn = false;
       terOn = 0;
-      gl.on("sourcedata", function (e) { if (e.sourceId === "h3-ofm" && e.isSourceLoaded && !moving && gl.getPitch() > 0.5) { colorSoon(); reliefSoon(); } });
+      gl.on("sourcedata", function (e) { if ((e.sourceId === "h3-ofm" || e.sourceId === "sample") && e.isSourceLoaded && !moving && gl.getPitch() > 0.5) { colorSoon(); reliefSoon(); } });
       gl.on("moveend", function () { if (!moving && gl.getPitch() > 0.5) colorSoon(); });
       gl.on("rotatestart", startMove);
       gl.on("pitchstart", startMove);
@@ -520,7 +619,7 @@
     if (Date.now() < (window.__h3SuppressRight || 0)) { e.preventDefault(); e.stopImmediatePropagation(); }
   }, true);
 
-  // 터치: 두 손가락을 나란히 위아래로 = 기울기, 한 손가락을 대고 다른 손가락을 좌우로 = 회전, 그 밖에는 지도의 확대·이동
+  // 터치: 한 손가락을 대고 다른 손가락을 위아래로 = 기울기, 좌우로 = 회전, 그 밖에는 지도의 확대·이동
   function pair(list) {
     var a = list[0], b = list[1], dx = b.clientX - a.clientX, dy = b.clientY - a.clientY;
     return { x1: a.clientX, y1: a.clientY, x2: b.clientX, y2: b.clientY, id1: a.identifier, id2: b.identifier,
@@ -548,33 +647,35 @@
     var p = pair(e.touches), s = touch.s;
     if (p.id1 !== s.id1 || p.id2 !== s.id2) return;
     var dx1 = p.x1 - s.x1, dy1 = p.y1 - s.y1, dx2 = p.x2 - s.x2, dy2 = p.y2 - s.y2;
-    var up = (dy1 + dy2) / 2, side = (dx1 + dx2) / 2, spread = p.dist - s.dist;
     if (!touch.mode) {
       var m1 = Math.sqrt(dx1 * dx1 + dy1 * dy1), m2 = Math.sqrt(dx2 * dx2 + dy2 * dy2);
-      var level = Math.abs(Math.sin(s.ang * Math.PI / 180)) < 0.71; // 두 손가락이 좌우로 놓인 상태
-      var lifting = level && dy1 * dy2 > 0 && Math.abs(up) > 2 * Math.abs(side) && Math.abs(spread) < 0.6 * Math.abs(up);
-      var mover = m1 < 10 && m2 >= 10 ? 2 : m2 < 10 && m1 >= 10 ? 1 : 0; // 하나는 대고 있고 하나만 움직이는 중
+      var far = Math.max(m1, m2), near = Math.min(m1, m2);
+      if (near >= 14) { touch.mode = "pinch"; return; } // 두 손가락이 모두 움직이면 지도의 확대·이동
+      if (far <= 24 || near > 0.4 * far) return;
+      // 하나는 대고 있고 하나만 미는 중: 위아래 = 기울기, 좌우 = 회전
+      var mover = m1 > m2 ? 1 : 2;
       var mx = mover === 1 ? dx1 : dx2, my = mover === 1 ? dy1 : dy2;
-      if (lifting && Math.min(Math.abs(dy1), Math.abs(dy2)) > 8 && Math.abs(up) > 14) {
+      touch.mover = mover;
+      if (Math.abs(my) >= Math.abs(mx)) {
         touch.mode = "tilt";
-        touch.base = up;
-      } else if (mover && Math.abs(mx) > 24 && Math.abs(mx) > 1.2 * Math.abs(my) && lastGl.getPitch() > 0.5) {
+        touch.base = my;
+      } else if (lastGl.getPitch() > 0.5) {
         touch.mode = "spin";
-        touch.mover = mover;
         touch.base = mx;
         touch.rot = lastGl.getBearing();
         // 지도가 손가락을 따라 돌게: 움직이는 손가락이 댄 손가락보다 아래에 있으면 방향이 반대
         touch.sign = (mover === 1 ? s.y1 - s.y2 : s.y2 - s.y1) > 40 ? 1 : -1;
-      } else if ((m1 > 10 && m2 > 10 && !lifting) || (Math.abs(spread) > 24 && !(mover && Math.abs(mx) > 1.2 * Math.abs(my) && lastGl.getPitch() > 0.5))) {
+      } else {
         touch.mode = "pinch";
         return;
-      } else return;
+      }
       naverGestures(false);
       hold(e);
     }
     if (touch.mode === "tilt") {
-      var t = Math.round(Math.max(0, Math.min(60, touch.tilt - (up - touch.base) * 0.3)));
-      if (t <= 0) { touch.base = up; touch.tilt = 0; }
+      var slid = touch.mover === 1 ? dy1 : dy2;
+      var t = Math.round(Math.max(0, Math.min(60, touch.tilt - (slid - touch.base) * 0.3)));
+      if (t <= 0) { touch.base = slid; touch.tilt = 0; }
       camera(t, Math.round(lastGl.getBearing()));
     } else if (touch.mode === "spin") {
       var moved = (touch.mover === 1 ? dx1 : dx2) - touch.base;
