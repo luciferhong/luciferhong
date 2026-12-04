@@ -1008,6 +1008,7 @@
       gl.on("error", function (e) { var t = String(e && e.error && e.error.message || ""); if (/h3-|openfreemap|elevation-tiles/i.test(t)) msg(t.slice(0, 160)); });
       gl.on("moveend", function () { if (!moving) reliefSoon(); });
       gl.on("moveend", markersSoon);
+      attempt("확대 단계", function () { bindSteps(gl); });
       ensure(gl);
     } else if (used && !gl.getLayer("h3-bld")) {
       relief = null;
@@ -1284,6 +1285,81 @@
   window.addEventListener("pointermove", function (e) {
     if (e.pointerType === "touch" && touch && touch.mode !== "pinch") e.stopImmediatePropagation();
   }, true);
+
+  // 확대·축소는 평면(2D)·3D 모두 1단계씩 한다
+  var goal = null, stepAt = 0;
+  var fingers = 0, pinchFrom = null, snapTimer = 0, stepBound = null;
+  function flat() { return !!lastGl && lastGl.getPitch() <= 0.5 && !moving; }
+  function clampZoom(z) {
+    var m = window.map, lo = m.getMinZoom ? m.getMinZoom() : 6, hi = m.getMaxZoom ? m.getMaxZoom() : 21;
+    return Math.max(lo, Math.min(hi, z));
+  }
+  function above(z) { return Math.floor(z + 0.01) + 1; } // 지금보다 한 단계 위의 정수
+  function below(z) { return Math.ceil(z - 0.01) - 1; }
+  function scrolls(el, stop) { // 지도 위의 스크롤 되는 글상자 위에서는 휠을 가로채지 않는다
+    for (; el && el !== stop; el = el.parentElement)
+      if (el.scrollHeight > el.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(el).overflowY)) return true;
+    return false;
+  }
+  // 휠: 값이 작아도 바로 1단계, 잇따라 쏟아지는 값(터치패드·관성)은 0.16초에 한 번만
+  function stepWheel(e) {
+    var box = document.getElementById("map"); // 마커 위에서 굴려도 받도록 창에서 받아 지도 안인지 본다
+    if (!box || !box.contains(e.target) || !lastGl || scrolls(e.target, box)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    var now = Date.now(), x = e.clientX, y = e.clientY, d = e.deltaY;
+    if (Math.abs(d) < (e.deltaMode ? 0.1 : 4) || now - stepAt < 160) return;
+    var base = goal !== null && now - stepAt < 400 ? goal : null;
+    stepAt = now;
+    attempt("한 단계 확대", function () {
+      var m = window.map, z = m.getZoom(), from = base === null ? z : base;
+      // 중간 값에서도 한 번 굴리면 눈에 띄게 바뀌도록 0.25 넘게 떨어진 정수로 간다
+      var next = clampZoom(d < 0 ? Math.floor(from + 0.25) + 1 : Math.ceil(from - 0.25) - 1);
+      goal = next;
+      if (Math.abs(next - z) < 0.01) return;
+      var r = lastGl.getContainer().getBoundingClientRect(), c = lastGl.unproject([x - r.left, y - r.top]);
+      m.zoomBy(next - z, new naver.maps.LatLng(c.lat, c.lng), false); // 마우스가 가리키는 곳을 중심으로, 중간 과정 없이 한 번에
+    });
+  }
+  // 두 손가락 확대는 손을 뗀 뒤 정수 단계로 맞춘다. 평면에서는 3D 에서 돌아옴·저장된 위치의 중간 값도 맞춘다
+  // (3D 에서 끌기만 한 뒤에는 건드리지 않는다)
+  function snapSoon(ms) {
+    clearTimeout(snapTimer);
+    snapTimer = setTimeout(snapZoom, ms);
+  }
+  function snapZoom() {
+    if (fingers || !lastGl) return;
+    if (moving || (lastGl.isMoving && lastGl.isMoving())) { snapSoon(250); return; }
+    attempt("단계 맞춤", function () {
+      var z = window.map.getZoom(), from = pinchFrom, to;
+      pinchFrom = null;
+      if (from !== null && z - from > 0.15) to = Math.max(Math.round(z), above(from));
+      else if (from !== null && from - z > 0.15) to = Math.min(Math.round(z), below(from));
+      else if (!flat()) return;
+      else to = from === null ? Math.floor(z + 0.3) : Math.round(from);
+      to = clampZoom(to);
+      if (Math.abs(to - z) > 0.01) window.map.setZoom(to, true);
+    });
+  }
+  function bindSteps(gl) {
+    if (stepBound === gl) return;
+    stepBound = gl;
+    attempt("휠 방식", function () { window.map.setOptions({ scrollWheel: false }); }); // 지도 자체의 연속 휠 확대는 끈다
+    gl.on("moveend", function () { snapSoon(300); });
+    snapSoon(300);
+  }
+  window.addEventListener("wheel", stepWheel, { capture: true, passive: false });
+  window.addEventListener("touchstart", function (e) {
+    fingers = e.touches.length;
+    clearTimeout(snapTimer);
+    if (fingers === 2 && pinchFrom === null && lastGl) pinchFrom = window.map.getZoom();
+  }, { capture: true, passive: true });
+  function lifted(e) {
+    fingers = e.touches.length;
+    if (!fingers) snapSoon(250);
+  }
+  window.addEventListener("touchend", lifted, { capture: true, passive: true });
+  window.addEventListener("touchcancel", lifted, { capture: true, passive: true });
 
   var backTilt = Math.max(10, Math.min(MAXTILT, opt.tilt)), backRot = opt.rot; // 마지막 3D 기울기·회전
   // 지금 눕혀 둔 기울기와 회전을 기억한다(거의 평면인 상태는 제외)
