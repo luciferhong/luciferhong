@@ -18,16 +18,22 @@
 
   // 입구 짝짓기: A 의 안쪽 방향 앞에 있고, B 의 안쪽 방향이 A 를 향하는 가장 가까운 입구(서로 그렇게 고른 경우만)
   function pair(list) {
+    // 전국 입구 수천 곳을 모두 서로 비교하면 1초가 걸린다 → 격자로 나눠 3km 안에 들 수 있는 이웃 칸만 본다
+    var CELL = 0.04, grid = {};
+    function cell(v) { return Math.floor(v / CELL); }
+    list.forEach(function (p, i) { var k = cell(p[0]) + "," + cell(p[1]); (grid[k] || (grid[k] = [])).push(i); });
     function best(i) {
       var a = list[i], ba = a[2] * Math.PI / 180, da = [Math.sin(ba), Math.cos(ba)], pick = -1, dist = 1e9;
-      list.forEach(function (b, j) {
+      function see(j) {
         if (j === i) return;
-        var v = meters(a, b), len = Math.hypot(v[0], v[1]);
+        var b = list[j], v = meters(a, b), len = Math.hypot(v[0], v[1]);
         if (len < 30 || len > 3000) return;
         var bb = b[2] * Math.PI / 180, db = [Math.sin(bb), Math.cos(bb)];
         var ahead = (v[0] * da[0] + v[1] * da[1]) / len, back = -(v[0] * db[0] + v[1] * db[1]) / len;
-        if (ahead > 0.8 && back > 0.8 && len < dist) { dist = len; pick = j; }
-      });
+        if (ahead > 0.8 && back > 0.8 && (len < dist || (len === dist && j < pick))) { dist = len; pick = j; }
+      }
+      for (var x = cell(a[0]) - 1; x <= cell(a[0]) + 1; x++)
+        for (var y = cell(a[1]) - 1; y <= cell(a[1]) + 1; y++) (grid[x + "," + y] || []).forEach(see);
       return pick;
     }
     var out = [];
@@ -159,7 +165,9 @@
       }
       if (!gl.getLayer(ID)) gl.addLayer(layer, sym);
       var three = on3d(gl);
-      gl.setLayoutProperty(COVER, "visibility", three ? "visible" : "none");
+      // 값이 바뀔 때만 쓴다. 같은 값이라도 쓰면 지도가 다시 그려지고 idle 이 또 와서 0.7초마다 홍부의 지도 갱신이 돌았다
+      var want = three ? "visible" : "none";
+      if (gl.getLayoutProperty(COVER, "visibility") !== want) gl.setLayoutProperty(COVER, "visibility", want);
       hide(gl, three);
     } catch (e) { window.__h3tunnel = String(e && e.message || e); }
   }

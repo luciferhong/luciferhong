@@ -252,8 +252,9 @@
   // 입구는 정면이 보이는 쪽만 그린다: 보는 방향이 굴 안쪽과 반대면(산 너머를 향한 입구) 뺀다. 옆에서 볼 때는 둘 다 남는다
   var portalSeen = null;
   function facing(gl) {
-    var b = gl.getBearing();
-    return portalData.filter(function (p) { return Math.cos((b - p[2]) * Math.PI / 180) > -0.2; });
+    var b = gl.getBearing(), c = gl.getCenter();
+    // 화면에서 보일 수 있는 거리(약 18km) 안의 것만 만든다. 전국을 다 만들면 도형이 2만 개가 넘는다
+    return portalData.filter(function (p) { return Math.abs(p[0] - c.lng) < 0.2 && Math.abs(p[1] - c.lat) < 0.16 && Math.cos((b - p[2]) * Math.PI / 180) > -0.2; });
   }
   function turnPortals(gl) {
     var src = portalData && gl.getSource("h3-portal");
@@ -973,6 +974,16 @@
     };
   }
 
+  // 네이버의 idle 은 타일을 다 받은 뒤에야 온다. 3D 는 받을 타일이 많아 마커가 늦으므로 지도가 멈추면 바로 한 번 알린다
+  var markTimer = 0;
+  function markersSoon() {
+    clearTimeout(markTimer);
+    markTimer = setTimeout(function () {
+      if (moving || !lastGl || lastGl.getPitch() <= 0.5 || (lastGl.isMoving && lastGl.isMoving())) return;
+      attempt("마커 갱신", function () { naver.maps.Event.trigger(window.map, "idle"); });
+    }, 80);
+  }
+
   // 지도가 새로 만들어지거나(백지도 전환) 스타일이 바뀌면 다시 얹는다
   var tries = 0;
   setInterval(function () {
@@ -996,6 +1007,7 @@
       gl.on("pitchend", function () { endSoon(350); });
       gl.on("error", function (e) { var t = String(e && e.error && e.error.message || ""); if (/h3-|openfreemap|elevation-tiles/i.test(t)) msg(t.slice(0, 160)); });
       gl.on("moveend", function () { if (!moving) reliefSoon(); });
+      gl.on("moveend", markersSoon);
       ensure(gl);
     } else if (used && !gl.getLayer("h3-bld")) {
       relief = null;
