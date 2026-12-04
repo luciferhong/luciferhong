@@ -1216,10 +1216,21 @@
     var a = Math.abs(l);
     return a < 0.22 ? 0 : (l < 0 ? -1 : 1) * (1 + Math.floor((a - 0.22) / 0.7));
   }
+  var ANIM = 300, settleTimer = 0;
+  // 부드럽게 넘어가던 중에 끊겨 중간 값에 멈췄으면 목표 단계로 마저 간다
+  function settle(st) {
+    clearTimeout(settleTimer);
+    if (!st || st.to === undefined) return;
+    settleTimer = setTimeout(function () {
+      if (fingers) return;
+      attempt("단계 마무리", function () { if (Math.abs(window.map.getZoom() - st.to) > 0.01) window.map.setZoom(st.to, true); });
+    }, ANIM + 150);
+  }
   function stepPinch(p) {
     var st = touch.step, x = (p.x1 + p.x2) / 2, y = (p.y1 + p.y2) / 2, dx = x - st.x, dy = y - st.y;
     if (st.dist < 1 || p.dist < 1) return;
-    if (Math.abs(dx) + Math.abs(dy) >= 1) { // 두 손가락으로 함께 밀면 지도도 따라간다
+    var busy = st.at !== undefined && Date.now() - st.at < ANIM; // 넘어가는 중에 지도를 밀면 움직임이 끊긴다
+    if (!busy && Math.abs(dx) + Math.abs(dy) >= 1) { // 두 손가락으로 함께 밀면 지도도 따라간다
       st.x = x;
       st.y = y;
       attempt("두 손가락 이동", function () { window.map.panBy(new naver.maps.Point(-dx, -dy)); });
@@ -1231,7 +1242,8 @@
     st.n = n;
     attempt("두 손가락 한 단계", function () {
       var z = window.map.getZoom(), to = clampZoom(n ? Math.round(st.zoom) + n : st.zoom);
-      if (Math.abs(to - z) > 0.001) zoomAt(to - z, x, y);
+      st.to = to;
+      if (Math.abs(to - z) > 0.001) { st.at = Date.now(); zoomAt(to - z, x, y, true); }
     });
   }
   function touchMove(e) {
@@ -1310,7 +1322,7 @@
     var d = touch;
     touch = null;
     if (d.mode === "tilt" || d.mode === "spin") { naverGestures(true); endSoon(150); }
-    else if (d.mode === "step") naverGestures(true);
+    else if (d.mode === "step") { naverGestures(true); settle(d.step); }
   }
   window.addEventListener("touchstart", touchBegin, { capture: true, passive: true });
   window.addEventListener("touchmove", touchMove, { capture: true, passive: false });
@@ -1349,9 +1361,9 @@
     try { window.localStorage.setItem(FINEKEY, e.target.checked ? "1" : "0"); } catch (err) {}
     if (!e.target.checked) { fineZoom = null; pinchFrom = null; snapSoon(0); } // 끄면 바로 정수 단계로
   }, true);
-  function zoomAt(delta, x, y) { // 마우스가 가리키는 곳을 중심으로, 중간 과정 없이 한 번에
+  function zoomAt(delta, x, y, smooth) { // 가리키는 곳을 중심으로. smooth 가 아니면 중간 과정 없이 한 번에
     var r = lastGl.getContainer().getBoundingClientRect(), c = lastGl.unproject([x - r.left, y - r.top]);
-    window.map.zoomBy(delta, new naver.maps.LatLng(c.lat, c.lng), false);
+    window.map.zoomBy(delta, new naver.maps.LatLng(c.lat, c.lng), !!smooth);
   }
   // 미세조정 때는 조금씩(휠 한 칸에 0.1단계, 터치패드의 작은 값은 그만큼 더 잘게)
   function fineWheel(d, x, y) {
