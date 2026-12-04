@@ -10,9 +10,19 @@
   var BLDT = (location.hostname === "localhost" ? "http://127.0.0.1:7123/pub/mapt/" : MAPT) + "bld/";
   var GOV = [124.5, 33.0, 132.0, 38.7]; // 건물 타일이 있는 범위(서, 남, 동, 북)
   var OWN = null; // 가진 높이 타일 목록: 줌 → [y, 시작 x, 끝 x]. 받는 동안은 null, 못 받으면 빈 목록(공개 타일)
-  function ownList(v) { if (!OWN) OWN = v || {}; }
-  fetch(MAPT + "dem/index.json", { cache: "no-cache" }).then(function (r) { return r.ok ? r.json() : null; }).then(ownList, function () { ownList(); });
-  setTimeout(ownList, 5000);
+  function ownList(v) { if (!OWN) { OWN = v || {}; arrived(); } }
+  // 3D 용 목록과 층은 처음 눕힐 때부터 받고 얹는다(평면만 보는 방문에는 요청이 생기지 않는다)
+  var used = false;
+  function begin() {
+    if (used) return;
+    used = true;
+    loadFloors();
+    fetch(MAPT + "dem/index.json", { cache: "no-cache" }).then(function (r) { return r.ok ? r.json() : null; }).then(ownList, function () { ownList(); });
+    setTimeout(ownList, 5000);
+    fetch(BLDT + "portal.json?v=" + TILEVER).then(function (r) { return r.ok ? r.json() : []; }).then(gotPortals, function () { gotPortals([]); });
+  }
+  function gotPortals(v) { portalData = v; arrived(); }
+  function arrived() { if (lastGl && lastGl.style && lastGl.style._loaded) ensure(lastGl); } // 아직이면 아래 주기 점검이 얹는다
   function ownTile(z, x, y) {
     var has = ((OWN && OWN[z]) || []).some(function (r) { return r[0] === +y && x >= r[1] && x <= r[2]; });
     return has ? MAPT + "dem/" + z + "/" + x + "/" + y + ".png?v=" + TILEVER : "";
@@ -36,15 +46,16 @@
   // 자연색 바탕의 땅 색: 낮은 곳은 회베이지, 높은 곳으로 갈수록 은은하게 짙어진다
   var NATURAL = [[0, "#e6e3da"], [30, "#dedacd"], [70, "#cfcab6"], [120, "#bbb59d"], [200, "#a39e86"]];
   var MAXTILT = 80;//지도 기본 한도(60°)보다 눕혀 지상에 가까운 시점에서 경사가 보이게 한다
-  var HOME = 55; //처음 3D 로 들어갈 때와 기울기 초기화 때의 기울기
-  // 설정: 아래는 처음 값. 사용자가 바꾼 항목만 저장해 다음 방문에 되살린다(회전은 늘 0 에서 시작)
-  var opt = { tilt: HOME, hill: true, exag: 1.4, theme: true, bld: true, low: true, color: true, line: true, shade: false, band: false, alpha: 0.8 };
+  var HOME = 53; //처음 3D 로 들어갈 때와 기울기 초기화 때의 기울기
+  // 설정: 아래는 처음 값. 마지막으로 쓴 값(기울기·회전 포함)을 저장해 다음 방문에 되살린다
+  var opt = { tilt: HOME, rot: 0, hill: true, exag: 1.4, theme: true, bld: true, low: false, color: true, line: false, shade: false, band: false, alpha: 0.8 };
   var OPTKEY = "hongbu3d.opt", saved = {};
   try {
     saved = JSON.parse(localStorage.getItem(OPTKEY)) || {};
     if (saved.color === undefined && localStorage.getItem("hongbu3d.color") === "0") saved.color = false;
   } catch (e) { saved = {}; }
   Object.keys(opt).forEach(function (k) { if (typeof saved[k] === typeof opt[k]) opt[k] = saved[k]; });
+  opt.low = false; // '낮은 건물 표시'만은 저장 값과 상관없이 늘 꺼진 채 시작한다
   function keep(k, v) {
     opt[k] = saved[k] = v;
     try { localStorage.setItem(OPTKEY, JSON.stringify(saved)); } catch (e) { }
@@ -100,10 +111,10 @@
     '<input type="range" data-h3="h3exag" min="1" max="3" step="0.1" value="1.4" aria-label="언덕 높이"></div>' +
     '<label><input type="checkbox" data-h3="h3theme" checked> 자연색 바탕</label>' +
     '<label><input type="checkbox" data-h3="h3bld" checked> 건물 입체</label>' +
-    '<label><input type="checkbox" data-h3="h3low" checked> 낮은 건물 표시</label>' +
-    '<label><input type="checkbox" data-h3="h3color"> 단지별 색 구분</label>' +
-    '<label><input type="checkbox" data-h3="h3line" checked> 등고선 (선이 촘촘할수록 가파름)</label>' +
-    '<label><input type="checkbox" data-h3="h3shade" checked> 언덕 음영</label>' +
+    '<label><input type="checkbox" data-h3="h3low"> 낮은 건물 표시</label>' +
+    '<label><input type="checkbox" data-h3="h3color" checked> 단지별 색 구분</label>' +
+    '<label><input type="checkbox" data-h3="h3line"> 등고선 (선이 촘촘할수록 가파름)</label>' +
+    '<label><input type="checkbox" data-h3="h3shade"> 언덕 음영</label>' +
     '<label><input type="checkbox" data-h3="h3band"> 높이별 색 띠</label>' +
     '<label data-h3="h3alphabox">색 띠 진하기<input type="range" data-h3="h3alpha" min="0.15" max="1" step="0.05" value="0.8"></label>' +
     '<div id="h3leg">' + BANDS.map(function (b) { return "<span><i style=\"background:" + b[1] + "\"></i>" + b[0] + "m~</span>"; }).join("") + "</div>" +
@@ -187,6 +198,7 @@
   }
 
   function ensure(gl) {
+    if (!used) { apply(); return; } // 평면: 단추·기울기 한도만 맞춘다. 이미 눕혀져 있으면 apply 가 시작한다
     if (!OWN) return; // 높이 타일 목록을 받은 뒤에 얹는다(아래 주기 점검이 다시 부른다)
     attempt("맨땅 높이", function () { ownDem(gl); });
     attempt("지형 자료", function () {
@@ -200,7 +212,7 @@
         paint: { "fill-extrusion-color": "#ddd7cb", "fill-extrusion-height": ["coalesce", ["get", "render_height"], 8], "fill-extrusion-base": ["coalesce", ["get", "render_min_height"], 0], "fill-extrusion-opacity": 1 } }, firstSymbol(gl));
     });
     attempt("터널 입구", function () { portals(gl); });
-    attempt("직선 터널", function () { if (window.H3Tunnel && !window.__h3tun) { window.__h3tun = 1; H3Tunnel.install(gl, { url: BLDT + "portal.json?v=" + TILEVER }); } });
+    attempt("직선 터널", function () { if (window.H3Tunnel && portalData && !window.__h3tun) { window.__h3tun = 1; H3Tunnel.install(gl, { portals: portalData || [] }); } });
     attempt("추가 건물", function () {
       if (!gl.getSource("h3-gov")) gl.addSource("h3-gov", { type: "vector", tiles: [BLDT + "{z}/{x}/{y}.pbf?v=" + TILEVER], minzoom: 13, maxzoom: 14, bounds: GOV });
       if (!gl.getLayer("h3-gov")) gl.addLayer({ id: "h3-gov", type: "fill-extrusion", source: "h3-gov", "source-layer": "building", minzoom: 13,
@@ -211,7 +223,6 @@
 
   // 산을 뚫은 도로 터널의 입구: 양쪽 기둥과 윗보(콘크리트) + 안쪽의 어두운 굴. 목록 한 줄 = [경도, 위도, 안쪽 방향(북에서 시계 방향, 도), 폭(m)]
   var portalData = null;
-  fetch(BLDT + "portal.json?v=" + TILEVER).then(function (r) { return r.ok ? r.json() : []; }).then(function (v) { portalData = v; }, function () { portalData = []; });
   function portalShapes(list) {
     var H = 6.5, T = 1.2, L = 2, feats = [];
     list.forEach(function (p) {
@@ -433,6 +444,7 @@
     if (!gl) return;
     var three = gl.getPitch() > 0.5; // 평면(기울기 0)에서는 얹은 것을 모두 숨겨 원래 지도처럼 보인다
     unlockTilt(gl);
+    if (three) begin();
     attempt("하늘", function () { sky(gl, three); });
     // '낮은 건물 표시'를 끄면 공개 지도 건물만 쓴다(추가 건물 층은 끈다)
     var extra = opt.low;
@@ -738,10 +750,12 @@
   }
   // 지도 자료에 높이가 없는 건물(타일 기본값 5m)은 단지 최고층 기준으로 세운다
   var floors = null;
-  fetch("hongbu3d_floors.json").then(function (r) {
-    if (!r.ok) throw new Error(r.status);
-    return r.json();
-  }).then(function (j) { floors = j; colorSoon(); }).catch(function (e) { msg("최고층 파일 읽기 실패: " + (e && e.message || e)); });
+  function loadFloors() {
+    fetch("hongbu3d_floors.json").then(function (r) {
+      if (!r.ok) throw new Error(r.status);
+      return r.json();
+    }).then(function (j) { floors = j; colorSoon(); }).catch(function (e) { msg("최고층 파일 읽기 실패: " + (e && e.message || e)); });
+  }
   function areaM2(ring) {
     var ky = 111320, kx = ky * Math.cos(ring[0][1] * Math.PI / 180), s = 0;
     for (var i = 0; i < ring.length - 1; i++) s += (ring[i][0] - ring[0][0]) * kx * (ring[i + 1][1] - ring[0][1]) * ky - (ring[i + 1][0] - ring[0][0]) * kx * (ring[i][1] - ring[0][1]) * ky;
@@ -827,7 +841,7 @@
   }
   function drawColor() {
     var gl = lastGl;
-    if (!gl || !opt.bld || moving || gl.getPitch() <= 0.5 || gl.getZoom() < 13) return;
+    if (!gl || !opt.bld || moving || gl.getPitch() <= 0.5 || gl.getZoom() < 13 || !gl.getLayer("h3-bld")) return;
     if (cxBusy) { cxAgain = true; return; }
     if (typeof __aptInBounds !== "function" || typeof __bndGet !== "function") { msg("단지 경계를 읽을 수 없어 단지색을 쓸 수 없습니다."); return; }
     var b = gl.getBounds(), c = gl.getCenter(), pad = 0.004;
@@ -983,7 +997,7 @@
       gl.on("error", function (e) { var t = String(e && e.error && e.error.message || ""); if (/h3-|openfreemap|elevation-tiles/i.test(t)) msg(t.slice(0, 160)); });
       gl.on("moveend", function () { if (!moving) reliefSoon(); });
       ensure(gl);
-    } else if (!gl.getLayer("h3-bld")) {
+    } else if (used && !gl.getLayer("h3-bld")) {
       relief = null;
       terOn = 0;
       cxSig = "";
@@ -1027,8 +1041,7 @@
         $("h3rot").value = 0; $("h3rv").textContent = 0;
       }
       apply();
-      // 마지막으로 눕혀 둔 기울기를 기억한다(거의 평면인 값은 제외)
-      if (lastGl && lastGl.getPitch() >= 10) keep("tilt", backTilt = Math.round(lastGl.getPitch()));
+      keepView();
       attempt("지도 갱신", function () { naver.maps.Event.trigger(window.map, "idle"); });
     }, ms);
   }
@@ -1260,21 +1273,27 @@
     if (e.pointerType === "touch" && touch && touch.mode !== "pinch") e.stopImmediatePropagation();
   }, true);
 
-  var backTilt = Math.max(10, Math.min(MAXTILT, opt.tilt)); // 마지막 3D 기울기(회전은 되살리지 않는다)
+  var backTilt = Math.max(10, Math.min(MAXTILT, opt.tilt)), backRot = opt.rot; // 마지막 3D 기울기·회전
+  // 지금 눕혀 둔 기울기와 회전을 기억한다(거의 평면인 상태는 제외)
+  function keepView() {
+    if (!lastGl || lastGl.getPitch() < 10) return;
+    keep("tilt", backTilt = Math.round(lastGl.getPitch()));
+    keep("rot", backRot = Math.round(lastGl.getBearing()));
+  }
   function syncBar(three) {
     btn.classList.toggle("on", three);
     placeGear();
   }
   btn.onclick = function () {
     if (lastGl && lastGl.getPitch() > 0.5) {
-      if (lastGl.getPitch() >= 10) keep("tilt", backTilt = Math.round(lastGl.getPitch()));
+      keepView();
       camera(0, 0);
     } else {
       attempt("확대", function () { if (window.map.getZoom() < 15) window.map.setZoom(15); });
-      camera(backTilt, 0);
+      camera(backTilt, backRot);
     }
   };
-  $("h3home").onclick = function () { keep("tilt", backTilt = HOME); camera(HOME, 0); };
+  $("h3home").onclick = function () { keep("tilt", backTilt = HOME); keep("rot", backRot = 0); camera(HOME, 0); };
   ["hill", "theme", "bld", "low", "color", "line", "shade", "band"].forEach(function (k) {
     var box = $("h3" + k);
     box.checked = opt[k];
