@@ -6,13 +6,22 @@
   var BANDS = [[0, "#e4efd8"], [20, "#cfe5ae"], [35, "#f1e89c"], [50, "#f6d07a"], [65, "#eeb062"], [80, "#dd8d52"], [100, "#c26d49"], [130, "#9c5443"]];
   // 자연색 바탕의 땅 색: 낮은 곳은 회베이지, 높은 곳으로 갈수록 은은하게 짙어진다
   var NATURAL = [[0, "#e6e3da"], [30, "#dedacd"], [70, "#cfcab6"], [120, "#bbb59d"], [200, "#a39e86"]];
-  var opt = { theme: true, bld: true, shade: true, band: false, alpha: 0.8, color: true, exag: 1.4 };
-  var COLORKEY = "hongbu3d.color"; // 단지별 색 구분: 기본 켬, 마지막으로 고른 값을 기억한다
-  try { if (localStorage.getItem(COLORKEY) === "0") opt.color = false; } catch (e) { }
   var MAXTILT = 75; // 지도 기본 한도(60°)보다 눕혀 지상에 가까운 시점에서 경사가 보이게 한다
-  var HOME = 65; // 3D 로 들어갈 때와 기울기 초기화 때의 기울기
+  var HOME = 56; // 처음 3D 로 들어갈 때와 기울기 초기화 때의 기울기
+  // 설정: 아래는 처음 값. 사용자가 바꾼 항목만 저장해 다음 방문에 되살린다(회전은 늘 0 에서 시작)
+  var opt = { tilt: HOME, hill: true, exag: 1.4, lite: true, theme: false, bld: true, color: true, shade: false, band: false, alpha: 0.8 };
+  var OPTKEY = "hongbu3d.opt", saved = {};
+  try {
+    saved = JSON.parse(localStorage.getItem(OPTKEY)) || {};
+    if (saved.color === undefined && localStorage.getItem("hongbu3d.color") === "0") saved.color = false;
+  } catch (e) { saved = {}; }
+  Object.keys(opt).forEach(function (k) { if (typeof saved[k] === typeof opt[k]) opt[k] = saved[k]; });
+  function keep(k, v) {
+    opt[k] = saved[k] = v;
+    try { localStorage.setItem(OPTKEY, JSON.stringify(saved)); } catch (e) { }
+  }
   var lastGl = null, relief = null, reliefBusy = false, reliefAgain = false, reliefTimer = 0;
-  var lite = true, moving = false, endTimer = 0, frame = 0, hiddenPane = null;
+  var moving = false, endTimer = 0, frame = 0, hiddenPane = null;
   var touch = null; // 두 손가락 조작 상태
 
   var css = document.createElement("style");
@@ -40,17 +49,28 @@
     '<label>기울기 <span id="h3tv">0</span>°<input type="range" data-h3="h3tilt" min="0" max="' + MAXTILT + '" step="1" value="0"></label>' +
     '<label>회전 <span id="h3rv">0</span>°<input type="range" data-h3="h3rot" min="-180" max="180" step="1" value="0"></label>' +
     '<button type="button" data-h3="h3rreset">회전 초기화</button>' +
-    '<label>언덕 높이 <span id="h3xv">1.4</span>배<input type="range" data-h3="h3exag" min="1" max="3" step="0.1" value="1.4"></label>' +
+    '<label><input type="checkbox" data-h3="h3hill" checked> 언덕 경사 표현</label>' +
+    '<div data-h3="h3exagbox" style="margin:3px 0">언덕 높이 <span id="h3xv">1.4</span>배' +
+    '<button type="button" data-h3="h3xq" title="언덕 높이 설명" style="margin-left:4px;padding:0 3px;border:0;background:none;vertical-align:middle">❓</button>' +
+    '<input type="range" data-h3="h3exag" min="1" max="3" step="0.1" value="1.4" aria-label="언덕 높이">' +
+    '<div data-h3="h3xhelp" style="display:none;margin-top:4px;padding:7px 9px;border-radius:6px;background:#f2f5f9;color:#333">' +
+    '땅의 높낮이를 몇 배로 부풀려 보일지 정합니다. 건물 높이는 그대로입니다.<br>' +
+    '예) 높이 차 50m, 경사 10%(약 6°)인 언덕<br>' +
+    '· <b>1배</b>: 50m, 약 6° (실제 비율)<br>' +
+    '· <b>1.4배</b>: 70m, 약 8° (처음 값)<br>' +
+    '· <b>2배</b>: 100m, 약 11°<br>' +
+    '· <b>3배</b>: 150m, 약 17°<br>' +
+    '배수가 클수록 언덕이 잘 드러나지만 실제보다 가팔라 보입니다.</div></div>' +
     '<label><input type="checkbox" data-h3="h3lite" checked> 움직이는 동안 가볍게(마커 잠시 숨김)</label>' +
     '<label><input type="checkbox" data-h3="h3theme" checked> 자연색 바탕(옥수동 시험 페이지 색감)</label>' +
     '<label><input type="checkbox" data-h3="h3bld" checked> 건물 입체</label>' +
     '<label><input type="checkbox" data-h3="h3color"> 단지별 색 구분</label>' +
     '<label><input type="checkbox" data-h3="h3shade" checked> 언덕 음영</label>' +
     '<label><input type="checkbox" data-h3="h3band"> 높이별 색 띠(분석용)</label>' +
-    '<label>색 띠 진하기<input type="range" data-h3="h3alpha" min="0.15" max="1" step="0.05" value="0.8"></label>' +
+    '<label data-h3="h3alphabox">색 띠 진하기<input type="range" data-h3="h3alpha" min="0.15" max="1" step="0.05" value="0.8"></label>' +
     '<div id="h3leg">' + BANDS.map(function (b) { return "<span><i style=\"background:" + b[1] + "\"></i>" + b[0] + "m~</span>"; }).join("") + "</div>" +
     '<div style="margin-top:6px;color:#666">지도에서 <b>우클릭한 채 끌기</b>: 좌우 = 회전, 위아래 = 기울기</div>' +
-    '<div style="margin-top:4px;color:#666">터치: <b>한 손가락을 대고</b> 다른 손가락을 <b>위아래로</b> = 기울기, <b>좌우로</b> = 회전</div>' +
+    '<div style="margin-top:4px;color:#666">터치: <b>한 손가락을 길게 터치</b>하고 다른 손가락을 <b>위아래로</b> = 기울기, <b>좌우로</b> = 회전</div>' +
     '<div style="margin-top:6px;color:#666">지형·건물·음영은 3D 에서만 보입니다.<br>언덕에서는 홍부 마커가 건물과 어긋나 보일 수 있습니다.<br>건물: OpenStreetMap · OpenFreeMap / 높이: AWS Terrain Tiles</div>' +
     '<div id="h3msg"></div>';
   document.body.appendChild(bar);
@@ -78,7 +98,7 @@
   // 지형: 3D 에서만 올린다(기본 1.4배, 설정에서 1배 = 실제 비율). 같은 값을 다시 넣으면 지형을 새로 만들기 때문에 바뀔 때만 부른다
   var terOn = 0; // 지금 올라가 있는 배율(0 = 평평)
   function showTerrain(gl, three) {
-    var x = three ? opt.exag : 0;
+    var x = three && opt.hill ? opt.exag : 0;
     if (!gl.setTerrain || !gl.getSource("h3-dem") || x === terOn) return;
     gl.setTerrain(x ? { source: "h3-dem", exaggeration: x } : null);
     terOn = x;
@@ -156,6 +176,12 @@
       else gl.setLight(baseLight || { anchor: "viewport", position: [1.15, 210, 30], intensity: 0.5, color: "#ffffff" });
       lightOn = on;
     }
+  }
+
+  // 딸린 슬라이더는 해당 항목을 켰을 때만 보인다
+  function subRows() {
+    $("h3exagbox").style.display = opt.hill ? "block" : "none";
+    $("h3alphabox").style.display = opt.band ? "block" : "none";
   }
 
   function apply() {
@@ -449,13 +475,16 @@
         polys.forEach(function (poly) {
           var ring = poly[0];
           if (!ring || ring.length < 4) return;
-          if (areaM2(ring) >= 150) addCells(osmGrid, { ring: ring }, boxOf(ring), CELL);
           var x = 0, y = 0, n = ring.length - 1;
           for (var i = 0; i < n; i++) { x += ring[i][0]; y += ring[i][1]; }
           x /= n; y /= n;
+          var h = pr.render_height != null ? +pr.render_height : 8;
+          // 높이 없는 도형이 네이버 동과 어긋나 있으면(동 중심 밖) 그 동을 이미 그린 것으로 치지 않는다 → 네이버 동 도형이 층수대로 선다
+          var own = h <= 5 && complexAt(x, y);
+          if (areaM2(ring) >= 150 && !(own && own.nv && !findAt(aptGrid, x, y, CELL))) addCells(osmGrid, { ring: ring }, boxOf(ring), CELL);
           var cand = grid[Math.floor(x / CELL) + "," + Math.floor(y / CELL)];
           if (!cand) return;
-          var h = pr.render_height != null ? +pr.render_height : 8, key = x.toFixed(5) + "," + y.toFixed(5) + "," + h;
+          var key = x.toFixed(5) + "," + y.toFixed(5) + "," + h;
           if (seenB[key]) return;
           for (var k = 0; k < cand.length; k++) {
             if (!inside(x, y, cand[k].r)) continue;
@@ -503,6 +532,35 @@
     });
   }
 
+  // 많이 눕히면 화면이 지평선까지 담겨 먼 곳의 마커가 위쪽에 몰린다. 마커를 고르는 '보이는 범위'를 중심 가까이로 좁힌다.
+  var NEARPITCH = 45; // 이 기울기를 넘으면 좁힌다
+  var NEAR = { side: 0.6, back: 0.9, front: 1.1 }; // 중심에서 좌우(화면 폭의 배수)·뒤·앞(화면 높이의 배수), 평면일 때의 거리 기준
+  function nearBounds(gl) {
+    var box = gl.getContainer(), w = box.clientWidth, h = box.clientHeight, c = gl.getCenter();
+    var rad = Math.PI / 180, mpp = 78271.517 * Math.cos(c.lat * rad) / Math.pow(2, gl.getZoom());
+    var b = gl.getBearing() * rad, s = Math.sin(b), k = Math.cos(b), lat = [], lng = [];
+    [[-NEAR.side, -NEAR.back], [NEAR.side, -NEAR.back], [-NEAR.side, NEAR.front], [NEAR.side, NEAR.front]].forEach(function (q) {
+      var x = q[0] * w * mpp, y = q[1] * h * mpp; // x: 화면 오른쪽, y: 화면 위쪽(m)
+      lat.push(c.lat + (y * k - x * s) / 111320);
+      lng.push(c.lng + (y * s + x * k) / (111320 * Math.cos(c.lat * rad)));
+    });
+    return new naver.maps.LatLngBounds(
+      new naver.maps.LatLng(Math.min.apply(null, lat), Math.min.apply(null, lng)),
+      new naver.maps.LatLng(Math.max.apply(null, lat), Math.max.apply(null, lng)));
+  }
+  function nearOnly(m) {
+    if (m.__h3Near) return;
+    var full = m.getBounds;
+    m.__h3Near = true;
+    m.getBounds = function () {
+      var gl = this._mapbox;
+      if (gl && gl.getPitch() > NEARPITCH) {
+        try { return nearBounds(gl); } catch (e) { }
+      }
+      return full.apply(this, arguments);
+    };
+  }
+
   // 지도가 새로 만들어지거나(백지도 전환) 스타일이 바뀌면 다시 얹는다
   var tries = 0;
   setInterval(function () {
@@ -512,6 +570,7 @@
       return;
     }
     if (!gl.style || !gl.style._loaded) return;
+    attempt("마커 범위", function () { nearOnly(m); });
     if (gl !== lastGl) {
       lastGl = gl;
       cxSig = "";
@@ -552,7 +611,7 @@
     if (moving) return;
     moving = true;
     window.__h3Moving = true;
-    if (lite) showMarkers(false);
+    if (opt.lite) showMarkers(false);
     apply();
   }
   function endSoon(ms) {
@@ -568,6 +627,8 @@
         $("h3rot").value = 0; $("h3rv").textContent = 0;
       }
       apply();
+      // 마지막으로 눕혀 둔 기울기를 기억한다(거의 평면인 값은 제외)
+      if (lastGl && lastGl.getPitch() >= 10) keep("tilt", backTilt = Math.round(lastGl.getPitch()));
       attempt("지도 갱신", function () { naver.maps.Event.trigger(window.map, "idle"); });
     }, ms);
   }
@@ -682,12 +743,20 @@
   }
   function spot(p) { return touch.mover === 1 ? { x: p.x1, y: p.y1 } : { x: p.x2, y: p.y2 }; }
   function mark(p) { var q = spot(p); touch.ax = touch.lx = q.x; touch.ay = touch.ly = q.y; }
-  // 확대·축소는 두 손가락이 거의 같이 닿자마자 움직인다. 기울기·회전은 대고 있는 손가락이 먼저 자리를 잡은 것만 인정한다
-  var HOLD = 250, downAt = {};
+  // 확대·축소는 두 손가락이 거의 같이 닿는다. 기울기·회전은 한 손가락을 길게(가만히) 터치한 뒤 다른 손가락을 댄 것만 인정한다
+  var HOLD = 250, STILL = 16, downAt = {}, downPos = {};
   function clock(e) { return e.timeStamp || Date.now(); }
+  // held: 대고 있는 손가락, x·y: 둘째 손가락이 닿을 때의 그 위치, at: 그 시각
+  function longTouch(held, x, y, at) {
+    var d = downPos[held], dx = d ? x - d.x : 0, dy = d ? y - d.y : 0;
+    return at - downAt[held] >= HOLD && Math.sqrt(dx * dx + dy * dy) <= STILL;
+  }
   function touchBegin(e) {
     var list = e.changedTouches || e.touches;
-    for (var i = 0; i < list.length; i++) downAt[list[i].identifier] = clock(e);
+    for (var i = 0; i < list.length; i++) {
+      downAt[list[i].identifier] = clock(e);
+      downPos[list[i].identifier] = { x: list[i].clientX, y: list[i].clientY };
+    }
     if (engaged()) {
       // 댄 손가락은 둔 채 다른 손가락만 뗐다가 다시 댄 경우: 이어서 조작한다
       if (e.touches.length !== 2) return;
@@ -702,7 +771,7 @@
     if (e.touches.length !== 2 || !lastGl) return;
     var box = document.getElementById("map");
     if (!box || !box.contains(e.touches[0].target) || !box.contains(e.touches[1].target)) return;
-    touch = { s: pair(e.touches), mode: "", tilt: lastGl.getPitch(), rot: lastGl.getBearing(), fresh: false };
+    touch = { s: pair(e.touches), at: clock(e), mode: "", tilt: lastGl.getPitch(), rot: lastGl.getBearing(), fresh: false };
   }
   function hold(e) { e.stopImmediatePropagation(); if (e.cancelable) e.preventDefault(); }
   function touchMove(e) {
@@ -716,12 +785,12 @@
       var dx1 = p.x1 - s.x1, dy1 = p.y1 - s.y1, dx2 = p.x2 - s.x2, dy2 = p.y2 - s.y2;
       var m1 = Math.sqrt(dx1 * dx1 + dy1 * dy1), m2 = Math.sqrt(dx2 * dx2 + dy2 * dy2);
       var far = Math.max(m1, m2), near = Math.min(m1, m2);
-      if (far > 10) { if (!touch.movedAt) touch.movedAt = clock(e); noTapZoom(); }
+      if (far > 10) noTapZoom();
       if (near >= 14) { touch.mode = "pinch"; return; } // 두 손가락이 모두 움직이면 지도의 확대·이동
       if (far <= 32 || near > 0.3 * far) return;
       // 하나는 대고 있고 하나만 미는 중: 위아래 = 기울기, 좌우 = 회전
       var mover = m1 > m2 ? 1 : 2;
-      if (touch.movedAt - downAt[mover === 1 ? s.id2 : s.id1] < HOLD) { touch.mode = "pinch"; return; }
+      if (!longTouch(mover === 1 ? s.id2 : s.id1, mover === 1 ? s.x2 : s.x1, mover === 1 ? s.y2 : s.y1, touch.at)) { touch.mode = "pinch"; return; }
       var mx = mover === 1 ? dx1 : dx2, my = mover === 1 ? dy1 : dy2;
       // 비스듬한 방향으로 두 손가락 사이를 좁히거나 벌리는 것은 확대·축소다
       var slant = Math.min(Math.abs(mx), Math.abs(my)) > 0.6 * Math.max(Math.abs(mx), Math.abs(my));
@@ -791,7 +860,7 @@
     if (e.pointerType === "touch" && touch && touch.mode !== "pinch") e.stopImmediatePropagation();
   }, true);
 
-  var backTilt = HOME; // 2D 로 돌아가기 전의 3D 기울기(회전은 되살리지 않는다)
+  var backTilt = Math.max(10, Math.min(MAXTILT, opt.tilt)); // 마지막 3D 기울기(회전은 되살리지 않는다)
   function syncBar(three) {
     $("h3home").style.display = three ? "block" : "none";
     pan.style.bottom = three ? "126px" : "84px";
@@ -799,20 +868,28 @@
   }
   $("h3btn").onclick = function () {
     if (lastGl && lastGl.getPitch() > 0.5) {
-      backTilt = Math.round(lastGl.getPitch());
+      if (lastGl.getPitch() >= 10) keep("tilt", backTilt = Math.round(lastGl.getPitch()));
       camera(0, 0);
     } else {
       attempt("확대", function () { if (window.map.getZoom() < 15) window.map.setZoom(15); });
       camera(backTilt, 0);
     }
   };
-  $("h3home").onclick = function () { backTilt = HOME; camera(HOME, 0); };
-  $("h3color").checked = opt.color;
-  $("h3color").onchange = function () {
-    opt.color = this.checked;
-    try { localStorage.setItem(COLORKEY, opt.color ? "1" : "0"); } catch (e) { }
-    apply();
-  };
+  $("h3home").onclick = function () { keep("tilt", backTilt = HOME); camera(HOME, 0); };
+  ["hill", "lite", "theme", "bld", "color", "shade", "band"].forEach(function (k) {
+    var box = $("h3" + k);
+    box.checked = opt[k];
+    box.onchange = function () {
+      keep(k, this.checked);
+      subRows();
+      if (k !== "lite") apply();
+    };
+  });
+  $("h3xq").onclick = function () { var h = $("h3xhelp"); h.style.display = h.style.display === "none" ? "block" : "none"; };
+  $("h3exag").value = opt.exag;
+  $("h3xv").textContent = opt.exag.toFixed(1);
+  $("h3alpha").value = opt.alpha;
+  subRows();
   $("h3rreset").onclick = function () { camera(lastGl ? Math.round(lastGl.getPitch()) : +$("h3tilt").value, 0); };
   $("h3set").onclick = function () { pan.style.display = pan.style.display === "block" ? "none" : "block"; };
   $("h3tilt").oninput = function () { camera(+this.value, +$("h3rot").value); };
@@ -821,11 +898,6 @@
   $("h3tilt").onpointerup = $("h3rot").onpointerup = function () { this.blur(); };
   // 끄는 동안에는 숫자만 바꾸고, 손을 뗄 때 지형을 한 번만 다시 만든다
   $("h3exag").oninput = function () { $("h3xv").textContent = (+this.value).toFixed(1); };
-  $("h3exag").onchange = function () { opt.exag = +this.value; apply(); };
-  $("h3lite").onchange = function () { lite = this.checked; };
-  $("h3bld").onchange = function () { opt.bld = this.checked; apply(); };
-  $("h3shade").onchange = function () { opt.shade = this.checked; apply(); };
-  $("h3band").onchange = function () { opt.band = this.checked; apply(); };
-  $("h3theme").onchange = function () { opt.theme = this.checked; apply(); };
-  $("h3alpha").oninput = function () { opt.alpha = +this.value; apply(); };
+  $("h3exag").onchange = function () { keep("exag", +this.value); apply(); };
+  $("h3alpha").oninput = function () { keep("alpha", +this.value); apply(); };
 })();
