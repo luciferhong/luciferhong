@@ -1200,6 +1200,40 @@
     touch = { s: pair(e.touches), at: clock(e), mode: "", tilt: lastGl.getPitch(), rot: lastGl.getBearing(), fresh: false };
   }
   function hold(e) { e.stopImmediatePropagation(); if (e.cancelable) e.preventDefault(); }
+  // 확대·축소: '미세조정'을 켰으면 지도에 맡겨 연속으로, 아니면 직접 받아 벌리는 도중에 1단계씩 바로 바꾼다
+  function pinched(p) {
+    if (fineOn()) { touch.mode = "pinch"; naverGestures(true); return; }
+    touch.mode = "step";
+    naverGestures(false);
+    var from = engagedAt(p);
+    touch.step = { dist: from.dist, x: (from.x1 + from.x2) / 2, y: (from.y1 + from.y2) / 2, zoom: window.map.getZoom(), n: 0 };
+    stepPinch(p);
+  }
+  // 처음 두 손가락을 댄 위치가 기준. 기울기·회전을 하다가 바뀐 경우는 지금 위치가 기준
+  function engagedAt(p) { return touch.back ? p : touch.s; }
+  // 벌린 정도(2배 = 1)를 단계 수로: 0.22 에서 첫 단계, 그 뒤 0.7 마다 한 단계
+  function stepsOf(l) {
+    var a = Math.abs(l);
+    return a < 0.22 ? 0 : (l < 0 ? -1 : 1) * (1 + Math.floor((a - 0.22) / 0.7));
+  }
+  function stepPinch(p) {
+    var st = touch.step, x = (p.x1 + p.x2) / 2, y = (p.y1 + p.y2) / 2, dx = x - st.x, dy = y - st.y;
+    if (st.dist < 1 || p.dist < 1) return;
+    if (Math.abs(dx) + Math.abs(dy) >= 1) { // 두 손가락으로 함께 밀면 지도도 따라간다
+      st.x = x;
+      st.y = y;
+      attempt("두 손가락 이동", function () { window.map.panBy(new naver.maps.Point(-dx, -dy)); });
+    }
+    var l = Math.log(p.dist / st.dist) / Math.LN2, n = stepsOf(l);
+    // 경계에서 손이 떨려 왔다 갔다 하지 않게, 되돌아갈 때는 0.1 더 와야 바꾼다
+    if (st.n && Math.abs(n) < Math.abs(st.n) && Math.abs(stepsOf(l + (st.n > 0 ? 0.1 : -0.1))) >= Math.abs(st.n)) n = st.n;
+    if (n === st.n) return;
+    st.n = n;
+    attempt("두 손가락 한 단계", function () {
+      var z = window.map.getZoom(), to = clampZoom(n ? Math.round(st.zoom) + n : st.zoom);
+      if (Math.abs(to - z) > 0.001) zoomAt(to - z, x, y);
+    });
+  }
   function touchMove(e) {
     if (!touch) return;
     // 어떤 동작인지 정해지기 전과 기울기·회전 중에는 지도에 손가락 움직임을 넘기지 않는다
@@ -1212,18 +1246,18 @@
       var m1 = Math.sqrt(dx1 * dx1 + dy1 * dy1), m2 = Math.sqrt(dx2 * dx2 + dy2 * dy2);
       var far = Math.max(m1, m2), near = Math.min(m1, m2);
       if (far > 10) noTapZoom();
-      if (near >= 14) { touch.mode = "pinch"; return; } // 두 손가락이 모두 움직이면 지도의 확대·이동
+      if (near >= 14) { pinched(p); return; } // 두 손가락이 모두 움직이면 확대·이동
       if (far <= 32 || near > 0.3 * far) return;
       // 하나는 대고 있고 하나만 미는 중: 위아래 = 기울기, 좌우 = 회전
       var mover = m1 > m2 ? 1 : 2;
-      if (!longTouch(mover === 1 ? s.id2 : s.id1, mover === 1 ? s.x2 : s.x1, mover === 1 ? s.y2 : s.y1, touch.at)) { touch.mode = "pinch"; return; }
+      if (!longTouch(mover === 1 ? s.id2 : s.id1, mover === 1 ? s.x2 : s.x1, mover === 1 ? s.y2 : s.y1, touch.at)) { pinched(p); return; }
       var mx = mover === 1 ? dx1 : dx2, my = mover === 1 ? dy1 : dy2;
       // 비스듬한 방향으로 두 손가락 사이를 좁히거나 벌리는 것은 확대·축소다
       var slant = Math.min(Math.abs(mx), Math.abs(my)) > 0.6 * Math.max(Math.abs(mx), Math.abs(my));
       var lx = s.x2 - s.x1, ly = s.y2 - s.y1;
-      if (slant && Math.abs(mx * lx + my * ly) > 0.8 * far * Math.sqrt(lx * lx + ly * ly)) { touch.mode = "pinch"; return; }
+      if (slant && Math.abs(mx * lx + my * ly) > 0.8 * far * Math.sqrt(lx * lx + ly * ly)) { pinched(p); return; }
       var up = Math.abs(my) >= Math.abs(mx);
-      if (!up && lastGl.getPitch() <= 0.5) { touch.mode = "pinch"; return; }
+      if (!up && lastGl.getPitch() <= 0.5) { pinched(p); return; }
       touch.mode = up ? "tilt" : "spin";
       touch.tilt = lastGl.getPitch();
       touch.rot = lastGl.getBearing();
@@ -1232,13 +1266,13 @@
       naverGestures(false);
       return;
     }
+    if (touch.mode === "step") { stepPinch(p); return; }
     if (!engaged()) return;
     // 댄 손가락까지 움직이기 시작하면 확대·축소로 보고 조작을 지도에 돌려준다
     var hx = touch.mover === 1 ? p.x2 - s.x2 : p.x1 - s.x1, hy = touch.mover === 1 ? p.y2 - s.y2 : p.y1 - s.y1;
     if (Math.sqrt(hx * hx + hy * hy) > 22) {
-      touch.mode = "pinch";
       if (Date.now() - touch.back.at < 800) camera(Math.round(touch.back.tilt), Math.round(touch.back.rot));
-      naverGestures(true);
+      pinched(p);
       endSoon(150);
       return;
     }
@@ -1276,6 +1310,7 @@
     var d = touch;
     touch = null;
     if (d.mode === "tilt" || d.mode === "spin") { naverGestures(true); endSoon(150); }
+    else if (d.mode === "step") naverGestures(true);
   }
   window.addEventListener("touchstart", touchBegin, { capture: true, passive: true });
   window.addEventListener("touchmove", touchMove, { capture: true, passive: false });
