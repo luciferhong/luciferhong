@@ -1365,6 +1365,12 @@
     var r = lastGl.getContainer().getBoundingClientRect(), c = lastGl.unproject([x - r.left, y - r.top]);
     window.map.zoomBy(delta, new naver.maps.LatLng(c.lat, c.lng), !!smooth);
   }
+  // 휠 한 단계는 짧게 이어서 넘어간다. 지도의 zoomBy 는 넘어가는 시간(0.5초)을 바꿀 수 없어 엔진에 바로 시킨다
+  var GLIDE = 150;
+  function glideAt(delta, x, y) {
+    var r = lastGl.getContainer().getBoundingClientRect();
+    lastGl.easeTo({ zoom: lastGl.getZoom() + delta, around: lastGl.unproject([x - r.left, y - r.top]), duration: GLIDE });
+  }
   // 미세조정 때는 조금씩(휠 한 칸에 0.1단계, 터치패드의 작은 값은 그만큼 더 잘게)
   function fineWheel(d, x, y) {
     attempt("미세 확대", function () {
@@ -1392,7 +1398,7 @@
       var next = clampZoom(d < 0 ? Math.floor(from + 0.25) + 1 : Math.ceil(from - 0.25) - 1);
       goal = next;
       if (Math.abs(next - z) < 0.01) return;
-      zoomAt(next - z, x, y);
+      glideAt(next - z, x, y);
     });
   }
   // 두 손가락 확대는 손을 뗀 뒤 정수 단계로 맞춘다. 평면에서는 3D 에서 돌아옴·저장된 위치의 중간 값도 맞춘다
