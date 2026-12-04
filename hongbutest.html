@@ -12130,6 +12130,123 @@
         }
       }
 
+      // ── 3D(GL) 지도의 면 그리기 (2026-12-04) ─────────────────────────────
+      // GL 지도에서 네이버 Polygon 은 하나마다 자료 하나 + 그리기 층 둘이 된다. 단지 경계가 최대 200단지라 화면이 멈췄다
+      // → GL 에서는 묶음(경계·면적그리기)마다 자료 하나 + 층으로 그린다. 돌려주는 객체는 네이버 Polygon 처럼
+      //   setMap·setOptions·getPath·"click" 을 쓸 수 있다. 일반 지도에서는 네이버 Polygon 을 그대로 만든다.
+      var __glGroups = {}; // var: 이 줄보다 먼저 불려도 안전하게
+      function __hbPolygon(group, opts) {
+        const m = window.map;
+        if (!(m && m.get && (m.get("renderMode") === 2 || m._mapbox))) return new naver.maps.Polygon(opts);
+        const G = __glGroup(group);
+        const key = ++G.seq;
+        const rings = (opts.paths || []).map((path) => {
+          const ring = path.map((q) => [typeof q.lng === "function" ? q.lng() : q.x, typeof q.lat === "function" ? q.lat() : q.y]);
+          if (ring.length) ring.push(ring[0]);
+          return ring;
+        });
+        const shape = {
+          __opts: Object.assign({}, opts),
+          __rings: rings,
+          __map: null,
+          setMap(map) {
+            this.__map = map || null;
+            if (map) G.items.set(key, this);
+            else G.items.delete(key);
+            __glFlushSoon(G);
+          },
+          getMap() { return this.__map; },
+          setOptions(o) {
+            Object.assign(this.__opts, o);
+            if (this.__map) __glFlushSoon(G);
+          },
+          getPath() { return (opts.paths[0] || []).slice(); },
+        };
+        if (opts.clickable) __glBindClick(G);
+        shape.setMap(opts.map);
+        return shape;
+      }
+      function __glGroup(name) {
+        if (__glGroups[name]) return __glGroups[name];
+        const G = (__glGroups[name] = { id: "hb-" + name, items: new Map(), seq: 0, timer: 0, bound: null });
+        // 지도 모양이 바뀌어 층이 사라지면 다시 얹는다
+        setInterval(() => {
+          const gl = window.map && window.map._mapbox;
+          if (!gl || !gl.style || !gl.style._loaded || gl.getLayer(G.id + "-fill")) return;
+          if ([...G.items.values()].some((x) => x.__map === window.map)) __glFlushSoon(G);
+        }, 1000);
+        return G;
+      }
+      function __glFlushSoon(G) {
+        if (!G.timer) G.timer = setTimeout(() => { G.timer = 0; __glFlush(G); }, 30);
+      }
+      function __glFlush(G) {
+        const gl = window.map && window.map._mapbox;
+        if (!gl || !gl.style || !gl.style._loaded) {
+          if (G.items.size) G.timer = setTimeout(() => { G.timer = 0; __glFlush(G); }, 500);
+          return;
+        }
+        try {
+          const features = [];
+          G.items.forEach((x, k) => {
+            if (x.__map !== window.map) return; // 새로 만든 지도에는 옛 지도의 도형을 그리지 않는다
+            const o = x.__opts;
+            features.push({
+              type: "Feature",
+              properties: {
+                k,
+                c: o.fillColor || "#00aa00",
+                o: o.fillOpacity != null ? o.fillOpacity : 0.25,
+                s: o.strokeColor || o.fillColor || "#00aa00",
+                so: o.strokeOpacity != null ? o.strokeOpacity : 1,
+                w: o.strokeWeight != null ? o.strokeWeight : 1,
+                d: o.strokeStyle && o.strokeStyle !== "solid" ? 1 : 0,
+              },
+              geometry: { type: "Polygon", coordinates: x.__rings },
+            });
+          });
+          const data = { type: "FeatureCollection", features };
+          const src = gl.getSource(G.id);
+          if (src) src.setData(data);
+          else if (features.length) gl.addSource(G.id, { type: "geojson", data });
+          else return;
+          // 상권·학원가·지하철이 있으면 그 아래에 둔다
+          const before = ["hb-sg-sanggwon-fill", "hb-sg-hakwon-fill", "hb-metro"].find((x) => gl.getLayer(x));
+          const add = (suffix, layer) => {
+            if (!gl.getLayer(G.id + suffix)) gl.addLayer(Object.assign({ id: G.id + suffix, source: G.id }, layer), before);
+          };
+          add("-fill", { type: "fill", paint: { "fill-color": ["get", "c"], "fill-opacity": ["get", "o"] } });
+          const line = { "line-color": ["get", "s"], "line-opacity": ["get", "so"], "line-width": ["get", "w"] };
+          add("-line", { type: "line", filter: ["==", ["get", "d"], 0], paint: line });
+          add("-dash", { type: "line", filter: ["==", ["get", "d"], 1], paint: Object.assign({ "line-dasharray": [3, 1] }, line) });
+        } catch (e) {
+          console.warn("[도형] 그리기 실패:", e);
+        }
+      }
+      // GL 의 면은 네이버 도형이 아니라서, 지도를 누르면 그 자리에 면이 있는지 확인해 면의 click 을 부른다
+      function __glBindClick(G) {
+        const map = window.map;
+        if (G.bound === map) return;
+        G.bound = map;
+        naver.maps.Event.addListener(map, "click", (e) => {
+          const gl = map._mapbox;
+          if (!gl || !e || !gl.getLayer(G.id + "-fill")) return;
+          // 그리기·경로·거리뷰 중에는 이 지도 클릭이 이미 그쪽 일을 한다
+          if (document.getElementById("drawPolygonBtn")?.classList.contains("is-drawing")) return;
+          if (window.mapHandler?.currentPolyline || window.__isStreetViewOn?.()) return;
+          let pt = null;
+          if (e.pointerEvent && e.pointerEvent.clientX != null) {
+            const r = gl.getContainer().getBoundingClientRect();
+            pt = [e.pointerEvent.clientX - r.left, e.pointerEvent.clientY - r.top];
+          } else if (e.offset) pt = [e.offset.x, e.offset.y];
+          if (!pt) return;
+          for (const f of gl.queryRenderedFeatures(pt, { layers: [G.id + "-fill"] })) {
+            const x = G.items.get(f.properties.k);
+            if (x && x.__opts.clickable) { naver.maps.Event.trigger(x, "click", e); return; }
+          }
+        });
+      }
+
       function __parcelDraw(features, store, color) {
         store = store || __parcelPolygons;
         color = color || "#5A50DC";
@@ -12142,7 +12259,7 @@
           const polys = geom.type === "MultiPolygon" ? geom.coordinates : geom.type === "Polygon" ? [geom.coordinates] : [];
           polys.forEach((rings) => {
             if (!rings?.length) return;
-            const polygon = new naver.maps.Polygon({
+            const polygon = __hbPolygon("parcel", {
               map: window.map,
               paths: rings.map((ring) => ring.map(toLatLng)), // 두 번째 이후 ring은 구멍(hole)
               fillColor: color,
@@ -14041,6 +14158,38 @@ const originalBase64 = event.target.result;
           });
           return (layers[id] = { polylines, stations, color: line.color });
         }
+        // ── 3D(GL) 지도의 선 그리기 (2026-12-04) ─────────────────────────────
+        // GL 지도에서 네이버 Polyline 은 하나마다 자료 하나 + 그리기 층 하나가 된다. 선형이 773조각이라
+        // 3D 에서 지하철을 켜면 화면이 멈췄다 → GL 에서는 전 노선을 자료 하나 + 층 하나로 그리고 거름 조건만 바꾼다.
+        const GL_ID = "hb-metro";
+        let glData = null, glTimer = 0;
+        const glMode = () => !!(window.map && window.map.get && window.map.get("renderMode") === 2);
+        function glCollection() {
+          if (!glData) glData = { type: "FeatureCollection", features: data.DATA.map((line) => {
+            const parts = [];
+            (line.node || []).forEach((nd) => (nd.NewVia || []).forEach((a) => { if (a.length > 1) parts.push(a.map((q) => [q[1], q[0]])); }));
+            return { type: "Feature", properties: { id: lineIdOf(line), color: line.color || "#000" }, geometry: { type: "MultiLineString", coordinates: parts } };
+          }) };
+          return glData;
+        }
+        function glLines() {
+          clearTimeout(glTimer);
+          if (!data || !glMode()) return;
+          const gl = window.map._mapbox;
+          if (!gl || !gl.style || !gl.style._loaded) { if (selected.size) glTimer = setTimeout(glLines, 500); return; }
+          try {
+            if (!gl.getLayer(GL_ID)) {
+              if (!selected.size) return;
+              if (!gl.getSource(GL_ID)) gl.addSource(GL_ID, { type: "geojson", data: glCollection() });
+              gl.addLayer({ id: GL_ID, type: "line", source: GL_ID, layout: { "line-join": "round", "line-cap": "round" },
+                paint: { "line-color": ["get", "color"], "line-width": 4, "line-opacity": 0.9 } });
+            }
+            const one = __hoverLine && selected.has(__hoverLine) ? __hoverLine : null;
+            gl.setFilter(GL_ID, ["in", ["get", "id"], ["literal", one ? [one] : [...selected]]]);
+            gl.setPaintProperty(GL_ID, "line-width", one ? 5 : 4);
+            gl.setPaintProperty(GL_ID, "line-opacity", one ? 1 : 0.9);
+          } catch (e) { console.warn("지하철 선 그리기 실패:", e); }
+        }
         // ── 노선 강조 (2026-09-23 사용자 요청) ────────────────────────────────
         // 마우스가 올라간 노선만 남기고 **다른 지하철 노선은 감춘다**(역 마커·경계·아파트는 그대로).
         // 2026-09-23: 처음엔 흐리게(0.15)였으나 사용자 지시로 아예 감추는 쪽으로 바꿨다.
@@ -14071,6 +14220,7 @@ const originalBase64 = event.target.result;
               if (t) mk.setPosition(new naver.maps.LatLng(t[0], t[1]));
             });
           } catch (e) {}
+          if (glMode()) return glLines();
           Object.entries(layers).forEach(([lid, L]) => {
             const on = selected.has(lid);
             if (!on) return;
@@ -14088,6 +14238,17 @@ const originalBase64 = event.target.result;
           const r = mapEl.getBoundingClientRect();
           const ox = cx - r.left, oy = cy - r.top;
           if (ox < 0 || oy < 0 || ox > r.width || oy > r.height) return null;
+          const gl = glMode() && window.map._mapbox;
+          if (gl) {
+            if (!gl.getLayer(GL_ID)) return null;
+            for (const d of [3, 7, HOVER_PX]) {   // 가까운 것부터
+              const ids = gl.queryRenderedFeatures([[ox - d, oy - d], [ox + d, oy + d]], { layers: [GL_ID] }).map((f) => f.properties.id);
+              const hit = onlyId ? ids.find((x) => x === onlyId) : ids[0];
+              if (hit) { window.__metroHoverLast = { id: hit, px: "≤" + d }; return hit; }
+            }
+            window.__metroHoverLast = { id: null, px: null };
+            return null;
+          }
           const b = window.map.getBounds();
           if (!b) return null;
           const sw = b.getSW(), ne = b.getNE();
@@ -14185,7 +14346,7 @@ const originalBase64 = event.target.result;
             const id = lineIdOf(line);
             const on = selected.has(id);
             const L = ensureLayer(line);
-            L.polylines.forEach((p) => p.setMap(on ? window.map : null));
+            L.polylines.forEach((p) => p.setMap(on && !glMode() ? window.map : null));
             if (!on) return;   // 역명 표기가 꺼져도 종점 배지는 그리므로 수집은 계속한다(2026-09-22 사용자 요청)
             const col = L.color || "#333";
             // 종점 판정: **경로(NewVia)의 끝 좌표가 1번만 등장**하면 선형의 끝이다.
@@ -14268,6 +14429,7 @@ const originalBase64 = event.target.result;
             stationMarkers.push(__mk);
           }));
           window.__metroLinesReady = selected.size > 0;
+          glLines();
           try { __applyTileOp(); } catch (e) {}
           updateBtn();
           applyMode();
@@ -14379,6 +14541,9 @@ const originalBase64 = event.target.result;
             lastMapRef = window.map;
             applyMode();
             if (data && selected.size) { try { redraw(); } catch (e) {} }
+          } else if (data && selected.size && glMode()) {
+            const gl = window.map._mapbox;
+            if (gl && gl.style && gl.style._loaded && !gl.getLayer(GL_ID)) glLines();
           }
         }, 1000);
         function mkCheck(text, checked, onChange, color) {
@@ -18661,7 +18826,7 @@ const originalBase64 = event.target.result;
               try {
                 // ✅ 그리기 완료 시 "면적그리기 보기"가 꺼져 있어도 강제로 켜서 바로 보여준다
                 __forcePolygonMemoVisible();
-                const polygon = new naver.maps.Polygon({
+                const polygon = __hbPolygon("area", {
                   map: map,
                   paths: [verts],
                   fillColor: "#00aa00",
@@ -18817,7 +18982,7 @@ const originalBase64 = event.target.result;
 
           // ✅ 그리기 완료 시 "면적그리기 보기"가 꺼져 있어도 강제로 켜서 바로 보여준다
           __forcePolygonMemoVisible();
-          const polygon = new naver.maps.Polygon({
+          const polygon = __hbPolygon("area", {
             map: map,
             paths: [coords],
             fillColor: "#00aa00",
@@ -26344,7 +26509,7 @@ const originalBase64 = event.target.result;
       function _attachRestoredPolygon(rec, map, visible) {
         if (!rec || !Array.isArray(rec.coords) || rec.coords.length < 3) return null;
         const path = rec.coords.map((p) => new naver.maps.LatLng(p.lat, p.lng));
-        const polygon = new naver.maps.Polygon({
+        const polygon = __hbPolygon("area", {
           map: visible ? map : null,
           paths: [path],
           fillColor: rec.color || "#00aa00",
@@ -32054,10 +32219,65 @@ body.cmp-open #map [data-apt-id],body.cmp-open #map [data-apt-id] *{-webkit-user
         window.addEventListener("pointerdown", (e) => { sgMx = e.clientX; sgMy = e.clientY; sgTipHide(); }, true);
         let sgIw = null, sgT = 0, sgLis = null, sgOpen = null;   // sgOpen: 설정창이 열려 있는 레이어 키(없으면 닫힘). 켜면 그 레이어 창이 열리고, 단추 옆 ⚙ 로 열고 닫는다
         // 그려 둔 구역은 L.shown(단계:순번 → {poly, mark})에 두고 달라진 것만 넣고 뺀다(전부 다시 그리면 3D 지도에서 계속 깜박인다)
-        function sgDrop(o) { o.poly.setMap(null); if (o.mark) o.mark.setMap(null); }
+        function sgDrop(o) { if (o.poly) o.poly.setMap(null); if (o.mark) o.mark.setMap(null); }
         function sgClear(L) {
           if (L.shown) L.shown.forEach(sgDrop);
           L.shown = new Map();
+          if (L.feats) { L.feats = new Map(); L.sig = ""; sgGlPut(L); }
+        }
+        // ── 3D(GL) 지도의 구역 그리기 (2026-12-04) ─────────────────────────
+        // GL 지도에서 네이버 Polygon 은 하나마다 자료 하나 + 그리기 층 둘이 된다. 구역이 수백 개라 켜면 화면이 멈췄다
+        // → GL 에서는 레이어(상권·학원가)마다 자료 하나 + 면·테두리 층으로 그리고 내용만 갈아 끼운다.
+        const sgIsGl = () => !!(window.map && window.map.get && window.map.get("renderMode") === 2);
+        const sgGlId = (L) => "hb-sg-" + (L === SG.hakwon ? "hakwon" : "sanggwon");
+        function sgGlPut(L) {
+          if (!sgIsGl()) return;
+          const gl = window.map._mapbox, id = sgGlId(L);
+          if (!gl || !gl.style || !gl.style._loaded) { if (L.on) { clearTimeout(L.retry); L.retry = setTimeout(() => sgGlPut(L), 500); } return; }
+          try {
+            const src = gl.getSource(id);
+            if (src && gl.getLayer(id + "-line") && L.put === L.sig) return;   // 달라진 것이 없으면 손대지 않는다
+            const data = { type: "FeatureCollection", features: [...L.feats.values()] };
+            if (src) src.setData(data);
+            else { if (!L.feats.size) return; gl.addSource(id, { type: "geojson", data }); }
+            // 아래부터 상권 → 학원가 → 지하철 선
+            const before = [L === SG.sanggwon ? "hb-sg-hakwon-fill" : "", "hb-metro"].find((x) => x && gl.getLayer(x));
+            if (!gl.getLayer(id + "-fill")) gl.addLayer({ id: id + "-fill", type: "fill", source: id, paint: { "fill-color": ["get", "c"], "fill-opacity": 0.3 } }, before);
+            if (!gl.getLayer(id + "-line")) gl.addLayer({ id: id + "-line", type: "line", source: id, paint: { "line-color": "#111", "line-opacity": 0.85, "line-width": 1 } }, before);
+            L.put = L.sig;
+          } catch (e) { console.warn("[sanggwon] 그리기 실패", e); }
+        }
+        // GL 의 구역은 네이버 도형이 아니라서, 지도 위 커서·누른 자리에 어떤 구역이 있는지 화면에 직접 묻는다
+        function sgGlHit() {
+          const gl = sgIsGl() && window.map._mapbox;
+          if (!gl) return false;
+          const r = gl.getContainer().getBoundingClientRect();
+          for (const key of ["hakwon", "sanggwon"]) {
+            const L = SG[key], id = sgGlId(L) + "-fill";
+            if (!L.on || !gl.getLayer(id)) continue;
+            const f = gl.queryRenderedFeatures([sgMx - r.left, sgMy - r.top], { layers: [id] })[0];
+            const p = f && L.tips.get(f.properties.id);
+            if (p) { sgTipShow(sgHtml(L, p)); return true; }
+          }
+          return false;
+        }
+        let sgGlLis = null, sgHitAt = 0;
+        function sgGlBind() {
+          if (!sgIsGl() || (sgGlLis && sgGlLis === window.map)) return;
+          sgGlLis = window.map;
+          naver.maps.Event.addListener(window.map, "mousemove", () => {
+            if (!(SG.sanggwon.on || SG.hakwon.on) || Date.now() - sgHitAt < 60) return;
+            sgHitAt = Date.now();
+            if (!sgGlHit()) sgTipHide();
+          });
+          naver.maps.Event.addListener(window.map, "click", () => { if (SG.sanggwon.on || SG.hakwon.on) sgGlHit(); });
+        }
+        // 마우스를 올리면(모바일은 누르면) 보이는 말풍선: 점포 수 + 대분류·소분류 상위 업종
+        function sgHtml(L, p) {
+          return '<b>' + L.name + ' ' + p[0].toLocaleString() + '개</b>'
+            + (p[5] ? '<br><span style="color:#6b7280">대분류</span> ' + p[5] : '')
+            + (p[6] ? '<br><span style="color:#6b7280">소분류</span> ' + p[6] : '')
+            + (p[7] ? '<div style="margin-top:3px;color:#1e3a8a;font-weight:700">대표 학원</div>' + sgBrandHtml(p[7]) : '');
         }
         function sgDraw(key) {
           const L = SG[key], m = window.map;
@@ -32078,6 +32298,8 @@ body.cmp-open #map [data-apt-id],body.cmp-open #map [data-apt-id] *{-webkit-user
           const showAll = z >= 13, showLbl = z >= 11;
           let k = 0, i0 = -1;
           const keep = new Set();
+          const isGl = sgIsGl();
+          if (isGl) { L.feats = new Map(); L.tips = new Map(); sgGlBind(); }
           for (const p of D.p) {
             i0++;
             const big = p[0] >= RED;
@@ -32093,23 +32315,28 @@ body.cmp-open #map [data-apt-id],body.cmp-open #map [data-apt-id] *{-webkit-user
             const mkMark = () => new naver.maps.Marker({ map: m, position: ll, clickable: false, zIndex: key === "hakwon" ? 6 : 5,
               icon: { content: '<div class="sgLbl' + (key === "hakwon" ? ' sgHk' : '') + '">' + p[0].toLocaleString() + '개</div>', anchor: new naver.maps.Point(0, 0) } });
             keep.add(id);
+            const color = L.cols[Math.min(sgTier(p[0], RED), L.cols.length - 1)];
+            if (isGl) {
+              const line = [];
+              for (let i = 0; i < ring.length; i += 2) line.push([ring[i], ring[i + 1]]);
+              line.push(line[0]);
+              L.feats.set(id, { type: "Feature", properties: { id, c: color }, geometry: { type: "Polygon", coordinates: [line] } });
+              L.tips.set(id, p);
+            }
             const old = L.shown.get(id);
             if (old) {
               if (wantLbl && !old.mark) old.mark = mkMark();
               else if (!wantLbl && old.mark) { old.mark.setMap(null); old.mark = null; }
               continue;
             }
+            if (isGl) { L.shown.set(id, { poly: null, mark: wantLbl ? mkMark() : null }); continue; }
             const path = [];
             for (let i = 0; i < ring.length; i += 2) path.push(new naver.maps.LatLng(ring[i + 1], ring[i]));
-            const poly = new naver.maps.Polygon({ map: m, paths: [path], fillColor: L.cols[Math.min(sgTier(p[0], RED), L.cols.length - 1)], fillOpacity: 0.3,
+            const poly = new naver.maps.Polygon({ map: m, paths: [path], fillColor: color, fillOpacity: 0.3,
               strokeColor: "#111", strokeOpacity: 0.85, strokeWeight: 1, clickable: true, zIndex: key === "hakwon" ? 4 : 3 });
             L.shown.set(id, { poly, mark: wantLbl ? mkMark() : null });
-            // 마우스를 올리면(모바일은 누르면) 점포 수 + 대분류·소분류 상위 업종 표시
             // 폴리곤 어디에 올려도(PC) / 누르면(모바일) 마우스·손가락 옆에 말풍선. 다른 곳을 누르면 닫힌다.
-            const html = '<b>' + L.name + ' ' + p[0].toLocaleString() + '개</b>'
-              + (p[5] ? '<br><span style="color:#6b7280">대분류</span> ' + p[5] : '')
-              + (p[6] ? '<br><span style="color:#6b7280">소분류</span> ' + p[6] : '')
-              + (p[7] ? '<div style="margin-top:3px;color:#1e3a8a;font-weight:700">대표 학원</div>' + sgBrandHtml(p[7]) : '');
+            const html = sgHtml(L, p);
             naver.maps.Event.addListener(poly, "mouseover", () => sgTipShow(html));
             naver.maps.Event.addListener(poly, "mouseout", sgTipHide);
             naver.maps.Event.addListener(poly, "click", (e) => { sgTipShow(html); naver.maps.Event.trigger(m, "click", e); });
@@ -32118,6 +32345,7 @@ body.cmp-open #map [data-apt-id],body.cmp-open #map [data-apt-id] *{-webkit-user
             naver.maps.Event.addListener(poly, "mousemove", (e) => naver.maps.Event.trigger(m, "mousemove", e));
           }
           L.shown.forEach((o, id) => { if (!keep.has(id)) { sgDrop(o); L.shown.delete(id); sgTipHide(); } });
+          if (isGl) { L.sig = [...L.feats.keys()].join(","); sgGlPut(L); }
         }
         function sgDrawAll() { sgDraw("sanggwon"); sgDraw("hakwon"); }
         function sgSched() { clearTimeout(sgT); sgT = setTimeout(sgDrawAll, 150); }
@@ -32211,6 +32439,11 @@ body.cmp-open #map [data-apt-id],body.cmp-open #map [data-apt-id] *{-webkit-user
           }
         }
         setInterval(sgGearSync, 500);
+        setInterval(() => {
+          const gl = sgIsGl() && window.map._mapbox;
+          if (!gl || !gl.style || !gl.style._loaded) return;
+          for (const key of Object.keys(SG)) { const L = SG[key]; if (L.on && L.feats && L.feats.size && !gl.getLayer(sgGlId(L) + "-line")) sgDraw(key); }
+        }, 1000);
         window.__sgIsOn = (key) => !!SG[key]?.on;
         window.__sgToggle = sgToggle;
 
