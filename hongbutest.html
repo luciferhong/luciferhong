@@ -9634,15 +9634,18 @@
       // 조회수가 같거나 없으면 세대수, 그것도 같으면 id. 파일을 아직 못 받았으면 세대수로 고르고, 받으면 다시 그린다.
       // 예전엔 필터를 통과한 단지를 전부 그려 줌14 강남에 340개 — 이름표가 겹쳐
       // 안 읽히고, 네이버 지도가 줌·끌기 끝마다 마커 전부를 재배치하느라 70~110ms 씩 끊겼다(크롬 실측).
-      // ⚠ **신네부 줌 번호 = 네이버(홍부) 줌 - 1**(신네부 URL zoom=13 이 보내는 범위가 네이버 줌14 화면과 같다, 실측).
-      // 그래서 홍부 줌 z 는 신네부 precision z-1 → 칸 = 'z+1' 타일 = 화면 **128px**, 2x2 묶음(256px)마다 상위 3개.
-      // 2026-12-04 사용자 지정: 홍부도 **줌 14 까지는 대표 단지, 15 부터 전부**(신네부와 숫자를 맞춤). (처음엔 줌 번호를 같다고 보고
-      // 64px·줌15부터 전부로 넣어 신네부보다 3배 빽빽했다 — 사용자 지적 '홍부가 훨씬 밀집')
+      // ⚠ **지금 지도(GL)에서는 신네부 줌 번호 = 홍부 줌 번호**(2026-12-04, 두 화면을 나란히 놓고 단지 위치로 확인).
+      // 같은 번호면 화면 크기가 같고, 일반 웹 지도 타일로는 둘 다 '줌+1' 이다. 그래서 칸('줌+2' 타일)은 화면 **64px**,
+      // 2x2 묶음(128px)마다 상위 3개, **15 부터 전부**. (GL 로 바꾸기 전 일반 지도에서 잰 '1 차이'를 그대로 두었더니
+      // 칸이 두 배로 커져 신네부보다 단지가 훨씬 적게 나왔다.)
       // 신네부와 남는 차이: apt.json 에 없는 소규모 단지(DMC 줌14 실측 40곳 중 36곳), 받아 둔 조회수와 지금 값의
       // 순위 차, 신네부가 칸 대표 일부(~20%)를 작은 점으로 낮춰 그리는 것(홍부는 이름표 하나뿐).
       // 칸과 무관하게 늘 보이는 것: ?focus= 로 연 단지, 지금 모달로 보고 있는 단지.
-      const __APT_CELL_PX = 128; // 홍부 줌 기준 화면 칸 크기(신네부 precision 의 64px 칸이 홍부 줌에선 128px)
+      const __APT_CELL_PX = 64; // 칸 크기(홍부 줌 z 의 'z+1' 지도 크기 기준 — 신네부와 같은 화면 64px)
       const __APT_DECLUTTER_MAX_ZOOM = 14; // 이 줌까지만 칸 정리(14.x 포함), 15 부터는 전부
+      // 칸 정리에 쓰는 줌 단계. 확대 뒤 14.996 처럼 정수에 살짝 못 미치는 값에 머물 수 있어(3D 애드온은
+      // 0.01 이내를 그대로 둔다) 정수에 아주 가까우면 그 정수로 본다.
+      const __aptZoomStep = (z) => Math.floor(z + 0.05);
       const __APT_PER_BLOCK = 3; // 2x2 칸 묶음당 최대(신네부 실측)
       let __aptView = null; // 단지번호 → 신네부 조회수
       let __aptViewP = null;
@@ -9679,7 +9682,7 @@
       // 칸 정리하는 줌인데 조회수가 아직이면 true(그리기 보류)
       function __aptViewWaiting() {
         if (__aptView || __aptViewGiveUp || !window.map) return false;
-        if (window.map.getZoom() >= __APT_DECLUTTER_MAX_ZOOM + 1) return false;
+        if (__aptZoomStep(window.map.getZoom()) > __APT_DECLUTTER_MAX_ZOOM) return false;
         if (__aptShowAll()) return false; // 전부 그리는 모드는 조회수가 필요 없다
         __aptViewLoad();
         return true;
@@ -9843,11 +9846,11 @@
       function __aptDeclutter(list) {
         if (!window.map || !list.length) return list;
         if (!__aptViewP) __aptViewLoad();
-        const z = window.map.getZoom();
+        const z = __aptZoomStep(window.map.getZoom());
         // 줌 15 부터는 화면 안 단지를 전부 그린다
-        if (z >= __APT_DECLUTTER_MAX_ZOOM + 1) return list;
+        if (z > __APT_DECLUTTER_MAX_ZOOM) return list;
         // 칸 격자는 정수 줌 기준(신네부도 precision 의 정수부 +2 타일)
-        const scale = (256 * Math.pow(2, Math.floor(z))) / __APT_CELL_PX; // 세계 좌표(px) → 칸 번호
+        const scale = (256 * Math.pow(2, z)) / __APT_CELL_PX; // 세계 좌표(px) → 칸 번호
         const info = document.getElementById("apartmentInfo");
         const openId = info && info.style.display !== "none" ? String(info.getAttribute("data-id") || "") : "";
         const always = [];
@@ -9921,7 +9924,7 @@
           const mode = z < (window.__siseDbHook?.minZoom?.() ?? 14) ? "단지 숨김"
             : window.__siseDbHook?.hideFilterActive?.() ? "전부(시세 필터)"
             : __aptShowAll() ? "전부(전체 표기)"
-            : z < __APT_DECLUTTER_MAX_ZOOM + 1 ? "칸 정리" : "전부";
+            : __aptZoomStep(z) <= __APT_DECLUTTER_MAX_ZOOM ? "칸 정리" : "전부";
           const txt = `줌 ${Math.round(z * 100) / 100} · ${mode} · ${n}개`;
           if (txt !== last) el.textContent = last = txt;
         }, 400); }
