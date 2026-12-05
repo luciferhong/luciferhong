@@ -96,6 +96,12 @@
   function placeBtn() {
     var card = document.getElementById("msCard");
     if (card && btn.parentNode !== card) card.insertBefore(btn, card.firstChild);
+    btn.hidden = isBlank();
+  }
+  // 백지도는 GL 지도가 아니라 3D 를 쓸 수 없다 — 단추를 숨기고 엔진 안내도 내지 않는다
+  function isBlank() {
+    var box = document.getElementById("toggleBlankMap");
+    return !!(box && box.checked);
   }
   placeBtn();
   var pan = document.createElement("div");
@@ -989,6 +995,8 @@
   setInterval(function () {
     var m = window.map, gl = m && m._mapbox;
     if (!gl) {
+      if (isBlank()) return;
+      if (gone()) drop();
       if (++tries === 20) msg("3D 지도 엔진이 준비되지 않았습니다(기기에서 WebGL 사용 불가일 수 있음).");
       return;
     }
@@ -996,6 +1004,7 @@
     attempt("마커 범위", function () { nearOnly(m); });
     if (gl !== lastGl) {
       lastGl = gl;
+      had3d = true;
       cxSig = "";
       lightOn = false;
       terOn = 0;
@@ -1019,6 +1028,21 @@
       ensure(gl); // 입구 목록이 늦게 도착한 경우
     }
   }, 700);
+
+  // 휴대폰이 그래픽 연결을 거두면(앱 전환 뒤 등) 네이버가 스스로 평면 지도로 바꾸고 3D 지도를 없앤다(2026-12-05).
+  // 없어진 지도를 계속 만지면 단추만 켜지고 화면은 평면이라, 손에서 놓고 새로고침을 권한다
+  var had3d = false;
+  function gone() { return had3d && !isBlank() && !(window.map && window.map._mapbox); }
+  function drop() {
+    if (!lastGl) return;
+    lastGl = null;
+    clearTimeout(endTimer);
+    moving = false;
+    window.__h3Moving = false;
+    showMarkers(true);
+    $("h3leg").style.display = "none";
+    syncBar(false);
+  }
 
   // 기울기·회전 중에는 홍부의 지도 갱신(idle)과 무거운 층을 쉬게 하고, 멈춘 뒤 한 번만 다시 그린다
   function showMarkers(on) {
@@ -1454,6 +1478,11 @@
     placeGear();
   }
   btn.onclick = function () {
+    if (gone()) {
+      drop();
+      if (confirm("3D 지도 연결이 끊겼습니다. 새로고침하면 다시 쓸 수 있습니다.\n지금 새로고침할까요?")) location.reload();
+      return;
+    }
     if (lastGl && lastGl.getPitch() > 0.5) {
       keepView();
       camera(0, 0);
