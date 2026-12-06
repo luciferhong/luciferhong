@@ -6602,7 +6602,7 @@
             try {
               const a = window._boundaryCanvasAnchor;
               const mapEl = document.getElementById("map");
-              if (!a || !mapEl || _boundaryZoomClearing) return;
+              if (!a || !mapEl || _boundaryZoomClearing || __bndTiltGl()) return;
               const cs = _boundaryCanvasAll();
               if (!cs.length) return;
               const bounds = window.map.getBounds();
@@ -7463,7 +7463,131 @@
       function _ensureBoundaryCanvas() { return __ensureBoundaryCanvasOf(false); }
       function _ensureBoundaryLabelCanvas() { return __ensureBoundaryCanvasOf(true); }
 
+      // ── 3D 로 기울이거나 돌린 상태의 경계 (2026-12-06 "기울이면 동경계가 이상하다") ─────────
+      // 평면 캔버스의 직선 좌표 변환은 원근·지형을 모른다(선이 하늘까지 올라간다).
+      // → 이때만 선·덮개는 GL 지도 층(hb-bnd)에 얹고, 이름표는 gl.project 로 라벨 캔버스에 놓는다.
+      function __bndTiltGl() {
+        const gl = window.map && window.map._mapbox;
+        if (!gl) return null;
+        return gl.getPitch() > 0.5 || Math.abs(gl.getBearing()) > 0.5 ? gl : null;
+      }
+      var __bnd3d = null; // { lines, dim, labels } — 평면이면 null
+      // 3D 로 보내는 선은 약 4m 오차 안에서 점을 줄인다(원본 그대로면 수 MB 라 보낼 때마다 화면이 멈칫한다)
+      const __bndThinCache = new WeakMap();
+      function __bndThin(ring) {
+        let out = __bndThinCache.get(ring);
+        if (out) return out;
+        const keep = new Uint8Array(ring.length);
+        keep[0] = keep[ring.length - 1] = 1;
+        const stack = [[0, ring.length - 1]];
+        while (stack.length) {
+          const [i, j] = stack.pop();
+          const ax = ring[i][0], ay = ring[i][1], dx = ring[j][0] - ax, dy = ring[j][1] - ay, len = dx * dx + dy * dy;
+          let far = 0, at = -1;
+          for (let k = i + 1; k < j; k++) {
+            const px = ring[k][0] - ax, py = ring[k][1] - ay;
+            const t = len ? Math.max(0, Math.min(1, (px * dx + py * dy) / len)) : 0;
+            const d = (px - t * dx) ** 2 + (py - t * dy) ** 2;
+            if (d > far) { far = d; at = k; }
+          }
+          if (far > 0.00004 * 0.00004) { keep[at] = 1; stack.push([i, at], [at, j]); }
+        }
+        out = ring.filter((_, k) => keep[k]);
+        __bndThinCache.set(ring, out);
+        return out;
+      }
+      const __bndSigOf = (list) => list.map((f) => {
+        const c = f.geometry.coordinates, r = c[0] || [];
+        return `${f.properties.c}${f.properties.w}:${c.length}:${r.length}:${r[0]}`;
+      }).join("|");
+      function __bnd3dPut(gl, id, features, sig) {
+        let src = gl.getSource(id);
+        if (src && src.__sig === sig) return true;
+        const data = { type: "FeatureCollection", features };
+        if (src) src.setData(data);
+        else if (features.length) { gl.addSource(id, { type: "geojson", data }); src = gl.getSource(id); }
+        else return false;
+        src.__sig = sig;
+        return true;
+      }
+      function __bnd3dApply() {
+        const gl = window.map && window.map._mapbox;
+        if (!gl || !gl.style || !gl.style._loaded) return;
+        try {
+          const lines = __bnd3d ? __bnd3d.lines : [];
+          if (__bnd3dPut(gl, "hb-bnd", lines, __bndSigOf(lines)) && !gl.getLayer("hb-bnd-line"))
+            gl.addLayer({ id: "hb-bnd-line", type: "line", source: "hb-bnd", layout: { "line-join": "round" }, paint: { "line-color": ["get", "c"], "line-width": ["get", "w"], "line-opacity": 0.9 } });
+          // 하이라이트(어두운 덮개·굵은 테두리)는 마우스를 따라 바뀌므로 따로 둔다 — 전체 선을 다시 보내지 않는다
+          const hi = [];
+          if (__bnd3d && __bnd3d.dim) {
+            hi.push({ type: "Feature", properties: { dim: 1 }, geometry: { type: "Polygon", coordinates: __bnd3d.dim } });
+            hi.push({ type: "Feature", properties: { dim: 0 }, geometry: { type: "MultiLineString", coordinates: __bnd3d.dim.slice(1) } });
+          }
+          const hiSig = hi.length ? hi[1].geometry.coordinates.map((r) => `${r.length}:${r[0]}`).join("|") : "";
+          if (__bnd3dPut(gl, "hb-bnd-hi", hi, hiSig)) {
+            if (!gl.getLayer("hb-bnd-dim")) gl.addLayer({ id: "hb-bnd-dim", type: "fill", source: "hb-bnd-hi", filter: ["==", ["get", "dim"], 1], paint: { "fill-color": "#000000", "fill-opacity": 0.35 } }, gl.getLayer("hb-bnd-line") ? "hb-bnd-line" : undefined);
+            if (!gl.getLayer("hb-bnd-keep")) gl.addLayer({ id: "hb-bnd-keep", type: "line", source: "hb-bnd-hi", filter: ["==", ["get", "dim"], 0], layout: { "line-join": "round" }, paint: { "line-color": "#000000", "line-width": 2.4 } });
+          }
+        } catch (e) {
+          console.warn("[경계] 3D 그리기 실패:", e);
+        }
+      }
+      function __bnd3dDrawLabels() {
+        const gl = __bndTiltGl();
+        const cv = _boundaryLabelCanvas;
+        const mapEl = document.getElementById("map");
+        if (!gl || !__bnd3d || !cv || !cv.parentElement || !mapEl || _boundaryZoomClearing) return;
+        if (window.__h3Moving) {
+          if (!cv.__bndBlank) { cv.getContext("2d").clearRect(0, 0, cv.width, cv.height); cv.__bndBlank = true; }
+          return;
+        }
+        cv.__bndBlank = false;
+        const w = mapEl.offsetWidth, h = mapEl.offsetHeight;
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const hr = cv.parentElement.getBoundingClientRect(), mr = mapEl.getBoundingClientRect();
+        cv.style.left = Math.round(mr.left - hr.left) + "px";
+        cv.style.top = Math.round(mr.top - hr.top) + "px";
+        cv.style.transform = "";
+        const ctx = cv.getContext("2d");
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, w, h);
+        const near = window.map.getBounds(); // 많이 눕히면 가까운 범위만 돌려준다 → 지평선 쪽 이름표가 몰리지 않는다
+        if (!near) return;
+        const sw = near.getSW(), ne = near.getNE();
+        for (const l of __bnd3d.labels) {
+          if (l.lng < sw.lng() || l.lng > ne.lng() || l.lat < sw.lat() || l.lat > ne.lat()) continue;
+          const p = gl.project([l.lng, l.lat]);
+          if (p.x < -50 || p.y < 0 || p.x > w + 50 || p.y > h + 50) continue;
+          // 화면에 보이는 구역 폭에 맞춘 글자 크기. 너무 좁으면 숨긴다
+          const a = gl.project([l.bbox[0], l.lat]), b = gl.project([l.bbox[2], l.lat]);
+          const fs = Math.min(15, Math.floor(Math.hypot(b.x - a.x, b.y - a.y) / (l.name.length + 1)));
+          if (fs < 8) continue;
+          _drawTextOnCanvas(ctx, l.name, l.sub, p.x, p.y, fs, l.color);
+        }
+      }
+      // 평면 ↔ 기울임이 바뀌면 다시 그리고, 기울인 채 움직이면 이름표를 따라 놓는다(선은 GL 이 알아서 따라간다)
+      setInterval(() => {
+        const gl = window.map && window.map._mapbox;
+        if (!gl) return;
+        if (!gl.__hbBndBound) {
+          gl.__hbBndBound = true;
+          let raf = 0, tilted = false;
+          gl.on("move", () => {
+            if (raf) return;
+            raf = requestAnimationFrame(() => {
+              raf = 0;
+              const t = !!__bndTiltGl();
+              if (t !== tilted) { tilted = t; try { drawBoundaryCanvas(); } catch (e) {} }
+              else if (t) __bnd3dDrawLabels();
+            });
+          });
+        }
+        if (__bnd3d && gl.style && gl.style._loaded && !gl.getLayer("hb-bnd-line")) __bnd3dApply(); // 지도 모양이 바뀌어 층이 사라진 경우
+      }, 700);
+
       function clearBoundaryCanvas() {
+        // 확대·축소 중의 숨김은 캔버스만 — GL 층의 선은 지도와 함께 알맞게 움직인다
+        if (!_boundaryZoomClearing && __bnd3d) { __bnd3d = null; __bnd3dApply(); }
         for (const c of _boundaryCanvasAll()) {
           const ctx = c.getContext("2d");
           if (ctx) ctx.clearRect(0, 0, c.width, c.height);
@@ -7623,6 +7747,15 @@
         if (!keep) return;
         const feats = (features || []).filter((f) => keep.has(String(codeOf(f) || "").substring(0, 5)));
         if (!feats.length) return;
+        if (ctx.__g3) {
+          const holes = [];
+          for (const f of feats) {
+            const polys = f.geometry.type === "MultiPolygon" ? f.geometry.coordinates : [f.geometry.coordinates];
+            for (const poly of polys) if (poly[0] && poly[0].length > 2) holes.push(__bndThin(poly[0]));
+          }
+          ctx.__g3.dim = [[[120, 30], [135, 30], [135, 45], [120, 45], [120, 30]]].concat(holes);
+          return;
+        }
         ctx.save();
         ctx.fillStyle = DIM_COLOR;
         ctx.fillRect(0, 0, w, h);
@@ -7715,6 +7848,8 @@
         const r = mapEl.getBoundingClientRect();
         const ox = cx - r.left, oy = cy - r.top;
         if (ox < 0 || oy < 0 || ox > r.width || oy > r.height) return null;
+        const tg = __bndTiltGl();
+        if (tg) { const q = tg.unproject([ox, oy]); return __sggAtLatLng(q.lat, q.lng); }
         const b = window.map.getBounds();
         if (!b) return null;
         const sw = b.getSW(), ne = b.getNE();
@@ -7772,6 +7907,8 @@
           // 좌표 변환은 **덮개를 그리는 drawBoundaryCanvas 의 toXY 와 정확히 역함수**인 bounds 기반 공식을 쓴다.
           // (map.getProjection().fromOffsetToCoord 는 드래그 직후 내부 transform 때문에 어긋나는 일이 있다 —
           //  2026-09-22 사용자 3회 재보고 "지도를 이동하면 안 된다". 같은 공식을 쓰면 화면과 판정이 절대 불일치하지 않는다)
+          const tg = __bndTiltGl();
+          if (tg) { const q = tg.unproject([ox, oy]); setHover(__sggAtLatLng(q.lat, q.lng)); return; }
           const b = window.map.getBounds();
           if (!b) return;
           const sw = b.getSW(), ne = b.getNE();
@@ -7786,7 +7923,7 @@
         window.__hoverProcess = process;
         document.addEventListener("mousemove", (ev) => {
           __hoverPt = { x: ev.clientX, y: ev.clientY };
-          if (__hoverDragging) return;          // 드래그 중에는 지도 좌표계가 transform 중이라 계산이 어긋난다
+          if (__hoverDragging || window.__h3Moving) return; // 드래그·3D 회전 중에는 좌표가 계속 바뀌고 다시 그리면 버벅인다
           const now = Date.now();
           const wait = 80 - (now - last);       // 쓰로틀 + 트레일링(마지막 위치는 반드시 처리)
           if (wait <= 0) { last = now; process(); }
@@ -7813,6 +7950,11 @@
 
       function _drawFeatureOnCanvas(ctx, toXY, geometry, isSelected, defaultColor, lineWidth) {
         const polys = geometry.type === "MultiPolygon" ? geometry.coordinates : [geometry.coordinates];
+        if (ctx.__g3) {
+          ctx.__g3.lines.push({ type: "Feature", properties: { dim: 0, c: isSelected ? "#FF69B4" : defaultColor, w: isSelected ? lineWidth + 1 : lineWidth },
+            geometry: { type: "MultiLineString", coordinates: polys.map((p) => p[0]).filter((r) => r && r.length > 2).map(__bndThin) } });
+          return;
+        }
         ctx.strokeStyle = isSelected ? "#FF69B4" : defaultColor;
         ctx.lineWidth = isSelected ? lineWidth + 1 : lineWidth;
         for (const poly of polys) {
@@ -7924,6 +8066,16 @@
           ((mercNE - _mercY(lat)) / mercRange) * h,
         ];
 
+        // 기울이거나 돌린 3D 상태에서는 캔버스에 선을 긋지 않고 모아서 GL 층에 넘긴다
+        const tiltGl = __bndTiltGl();
+        const g3 = tiltGl ? { lines: [], dim: null, labels: [] } : null;
+        ctx.__g3 = g3;
+        const c3 = g3 && ((q) => ({ lng: Math.round(q.lng / 0.05) * 0.05, lat: Math.round(q.lat / 0.05) * 0.05 }))(tiltGl.getCenter());
+        // 3D 는 화면 범위가 사각형이 아니고 계속 돌려 보므로, 시군구는 전부·동은 중심 둘레를 넉넉히 담는다
+        const vis = (f, all) => !g3 ? bboxIntersects(bounds, f.bbox)
+          : all || (f.bbox[2] > c3.lng - 0.15 && f.bbox[0] < c3.lng + 0.15 && f.bbox[3] > c3.lat - 0.12 && f.bbox[1] < c3.lat + 0.12);
+        const done3d = () => { __bnd3d = g3; __bnd3dApply(); if (g3) __bnd3dDrawLabels(); };
+
         const _selCodes5 = selectedSigunguSet.size > 0
           ? new Set([...selectedSigunguSet].map((c) => String(c).substring(0, 5)))
           : null;
@@ -7936,18 +8088,18 @@
 
           // 호버 시군구 스포트라이트 (법정동·행정동 어느 쪽이든 [하이라이트] 체크 시 적용)
           if (__hlOn()) __dimOutsideHover(ctx, toXY, bounds, w, h, sigPrepared, (f) => f.properties?.sgg_cd);
-          const __keep = __hlKeepSet(); // 하이라이트된 구역만 테두리를 굵게
+          const __keep = g3 ? null : __hlKeepSet(); // 하이라이트된 구역만 테두리를 굵게
 
           // 비선택 먼저 → 선택(핑크) 나중에 그려서 핑크가 항상 위
           ctx.globalAlpha = 0.9;
           for (const f of sigPrepared) {
-            if (!bboxIntersects(bounds, f.bbox)) continue;
+            if (!vis(f, true)) continue;
             const code5 = String(f.properties?.sgg_cd ?? "");
             if (_selCodes5 && _selCodes5.has(code5)) continue; // 선택은 스킵
             _drawFeatureOnCanvas(ctx, toXY, f.geometry, false, lineColor, __keep && __keep.has(code5) ? 3.2 : 1.6);
           }
           for (const f of sigPrepared) {
-            if (!bboxIntersects(bounds, f.bbox)) continue;
+            if (!vis(f, true)) continue;
             const code5 = String(f.properties?.sgg_cd ?? "");
             if (!(_selCodes5 && _selCodes5.has(code5))) continue; // 비선택은 스킵
             _drawFeatureOnCanvas(ctx, toXY, f.geometry, true, lineColor, __keep && __keep.has(code5) ? 3.2 : 1.6);
@@ -7955,10 +8107,11 @@
           ctx.globalAlpha = 1;
 
           for (const f of sigPrepared) {
-            if (!bboxIntersects(bounds, f.bbox)) continue;
+            if (!vis(f, true)) continue;
             const name = f.properties?.sgg_nm || f.properties?.SIG_KOR_NM || f.properties?.NAME || "";
             if (!name) continue;
             const { latlng, polylabelBbox } = getLabelDataByPolylabel(f.geometry, f.bbox);
+            if (g3) { g3.labels.push({ lat: latlng.lat(), lng: latlng.lng(), bbox: f.bbox, name, sub: "", color: isAdminStyle ? "#1e40af" : "#000000" }); continue; }
             const [lx, ly] = toXY(latlng.lat(), latlng.lng());
             if (lx < -50 || ly < -50 || lx > w + 50 || ly > h + 50) continue;
             const fs = _label_calcFitFontSize({ bbox: polylabelBbox, text: name, map: window.map, paddingPx: 4, min: 8, max: 18, hideIfTooSmall: true });
@@ -7967,6 +8120,7 @@
           }
           // 드래그 추적용 기준점 저장 (SIG 블록에서 return하므로 여기서도 저장)
           window._boundaryCanvasAnchor = { swLng: sw.lng(), swLat: sw.lat(), mercSW, lngRange, mercRange, w, h };
+          done3d();
           return;
         }
 
@@ -7977,17 +8131,17 @@
           // 비선택 먼저 → 선택(핑크) 나중에 그려서 핑크가 항상 위
           // 호버 시군구 스포트라이트 (2026-09-22 사용자 요청)
           if (__hlOn()) __dimOutsideHover(ctx, toXY, bounds, w, h, emdPrepared, (f) => getEmdCodeFromProps(f.properties));
-          const __keep = __hlKeepSet(); // 하이라이트된 구역만 테두리를 굵게
+          const __keep = g3 ? null : __hlKeepSet(); // 하이라이트된 구역만 테두리를 굵게
 
           ctx.globalAlpha = 0.9;
           for (const f of emdPrepared) {
-            if (!bboxIntersects(bounds, f.bbox)) continue;
+            if (!vis(f)) continue;
             const code5 = getEmdCodeFromProps(f.properties).substring(0, 5);
             if (_selCodes5 && _selCodes5.has(code5)) continue;
             _drawFeatureOnCanvas(ctx, toXY, f.geometry, false, "#000000", __keep && __keep.has(code5) ? 2.4 : 1);
           }
           for (const f of emdPrepared) {
-            if (!bboxIntersects(bounds, f.bbox)) continue;
+            if (!vis(f)) continue;
             const code5 = getEmdCodeFromProps(f.properties).substring(0, 5);
             if (!(_selCodes5 && _selCodes5.has(code5))) continue;
             _drawFeatureOnCanvas(ctx, toXY, f.geometry, true, "#000000", __keep && __keep.has(code5) ? 2.4 : 1);
@@ -7995,11 +8149,12 @@
           ctx.globalAlpha = 1;
 
           for (const f of emdPrepared) {
-            if (!bboxIntersects(bounds, f.bbox)) continue;
+            if (!vis(f)) continue;
             const code8 = getEmdCodeFromProps(f.properties);
             const name = (f.properties?.A2 || f.properties?.name || f.properties?.EMD_NM) || "";
             if (!name) continue;
             const { latlng, polylabelBbox } = getLabelDataByPolylabel(f.geometry, f.bbox);
+            if (g3) { g3.labels.push({ lat: latlng.lat(), lng: latlng.lng(), bbox: f.bbox, name, sub: formatEmdSublineByCode(code8), color: "#000000" }); continue; }
             const [lx, ly] = toXY(latlng.lat(), latlng.lng());
             if (lx < -50 || ly < -50 || lx > w + 50 || ly > h + 50) continue;
             const fs = _label_calcFitFontSize({ bbox: polylabelBbox, text: name, map: window.map, paddingPx: 4, min: 8, max: 18, hideIfTooSmall: true });
@@ -8015,18 +8170,18 @@
 
           // 호버 시군구 스포트라이트 (행정동 경계에도 적용, 2026-09-22 사용자 요청)
           if (__hlOn()) __dimOutsideHover(ctx, toXY, bounds, w, h, admPrepared, (f) => getAdmCodeFromProps(f.properties));
-          const __keep = __hlKeepSet(); // 하이라이트된 구역만 테두리를 굵게
+          const __keep = g3 ? null : __hlKeepSet(); // 하이라이트된 구역만 테두리를 굵게
 
           // 비선택 먼저 → 선택(핑크) 나중에 그려서 핑크가 항상 위
           ctx.globalAlpha = 0.9;
           for (const f of admPrepared) {
-            if (!bboxIntersects(bounds, f.bbox)) continue;
+            if (!vis(f)) continue;
             const code5 = getAdmCodeFromProps(f.properties).substring(0, 5);
             if (_selCodes5 && _selCodes5.has(code5)) continue;
             _drawFeatureOnCanvas(ctx, toXY, f.geometry, false, "#1e40af", __keep && __keep.has(code5) ? 2.4 : 1);
           }
           for (const f of admPrepared) {
-            if (!bboxIntersects(bounds, f.bbox)) continue;
+            if (!vis(f)) continue;
             const code5 = getAdmCodeFromProps(f.properties).substring(0, 5);
             if (!(_selCodes5 && _selCodes5.has(code5))) continue;
             _drawFeatureOnCanvas(ctx, toXY, f.geometry, true, "#1e40af", __keep && __keep.has(code5) ? 2.4 : 1);
@@ -8034,12 +8189,13 @@
           ctx.globalAlpha = 1;
 
           for (const f of admPrepared) {
-            if (!bboxIntersects(bounds, f.bbox)) continue;
+            if (!vis(f)) continue;
             const code10 = getAdmCodeFromProps(f.properties);
             const fullName = (f.properties?.adm_nm || f.properties?.NAME || f.properties?.A2 || f.properties?.name) || "";
             const name = String(fullName).trim().split(/\s+/).pop() || "";
             if (!name) continue;
             const { latlng, polylabelBbox } = getLabelDataByPolylabel(f.geometry, f.bbox);
+            if (g3) { g3.labels.push({ lat: latlng.lat(), lng: latlng.lng(), bbox: f.bbox, name, sub: formatAdmSublineByCode(code10), color: "#1e40af" }); continue; }
             const [lx, ly] = toXY(latlng.lat(), latlng.lng());
             if (lx < -50 || ly < -50 || lx > w + 50 || ly > h + 50) continue;
             const fs = _label_calcFitFontSize({ bbox: polylabelBbox, text: name, map: window.map, paddingPx: 4, min: 8, max: 18, hideIfTooSmall: true });
@@ -8050,6 +8206,7 @@
         }
         // 드래그 추적용 기준점 저장
         window._boundaryCanvasAnchor = { swLng: sw.lng(), swLat: sw.lat(), mercSW, lngRange, mercRange, w, h };
+        done3d();
       }
       // ─── Canvas 경계선 레이어 끝 ─────────────────────────────────────
 
@@ -8855,7 +9012,10 @@
           const s = d.schools[sid];
           if (!s) return "";
           const info = [s[2] ? Math.round(s[2]) : "", s[1] || ""].filter((x) => x !== "").join("/"); // 학급당(반올림)/전체 학생수
-          return escapeHtml(s[0]) + (info ? ` <span style="color:#888">(${info})</span>` : "");
+          // 이름은 초등학교 마커와 같은 줄임 규칙(○○초). 시·군 이름을 뗄지는 학교의 법정동 코드로 판단한다. 정식 이름은 title.
+          const sc = (window.schoolData || []).find((x) => String(x.schoolCode ?? x.markerId) === String(sid));
+          const name = shortSchoolName(String(s[0] || "").replace(/등학교/g, ""), "초", String(sc?.cortarNo || "").slice(0, 2));
+          return `<span title="${escapeHtml(s[0])}">${escapeHtml(name)}</span>` + (info ? ` <span style="color:#888">(${info})</span>` : "");
         }).filter(Boolean).join(" · ");
         return txt ? `<span style="color:#888">배정초 : </span>${txt}` : "";
       }
@@ -11635,23 +11795,26 @@
             __scrollSiseIntoView();
             return;
           }
-          const thStyle = "background:transparent; border-bottom:1px solid #ccc; padding:4px 6px; text-align:center; color:#555; font-weight:600;";
-          const tdStyle = "background:transparent; border-bottom:1px solid #eee; padding:4px 6px; text-align:center;";
+          const thStyle = "background:transparent; border-bottom:1px solid #ccc; padding:4px 3px; text-align:center; color:#555; font-weight:600;";
+          const tdStyle = "background:transparent; border-bottom:1px solid #eee; padding:4px 3px; text-align:center;";
           let html = `<div style="font-size:12px; color:#888; margin-bottom:4px;">시세 기준일자 ${data.run_date}</div>
             <table style="width:100%; border-collapse:collapse; font-size:13px; background:transparent;">
               <tr>
-                <th style="${thStyle}">전용면적</th><th style="${thStyle}">구조</th>
-                <th style="${thStyle}">방</th><th style="${thStyle}">화장실</th>
-                <th style="${thStyle}">매매가</th><th style="${thStyle}">전세가</th>
+                <th style="${thStyle}">전용</th><th style="${thStyle}">구조</th>
+                <th style="${thStyle}">방</th><th style="${thStyle}">화</th>
+                <th style="${thStyle}">매매</th><th style="${thStyle}">전세</th>
+                <th style="${thStyle}">매매<br>물건</th><th style="${thStyle}">전세<br>물건</th>
               </tr>`;
           data.rows.forEach(r => {
             html += `<tr>
               <td style="${tdStyle}">${r.area ?? "-"}</td>
-              <td style="${tdStyle}">${r.structure || "-"}</td>
+              <td style="${tdStyle}">${(r.structure || "-").replace(/^(계단|복도|복합)식$/, "$1")}</td>
               <td style="${tdStyle}">${r.room ?? "-"}</td>
               <td style="${tdStyle}">${r.bathroom ?? "-"}</td>
               <td style="${tdStyle}">${__formatSisePrice(r.sale_price, r.sale_is_low)}</td>
               <td style="${tdStyle}">${__formatSisePrice(r.rent_price, r.rent_is_low)}</td>
+              <td style="${tdStyle}">${r.sale_cnt ?? "-"}</td>
+              <td style="${tdStyle}">${r.rent_cnt ?? "-"}</td>
             </tr>`;
           });
           html += `</table>`;
@@ -15574,6 +15737,7 @@ const originalBase64 = event.target.result;
 
         // ✅ 지도에서 우클릭 시 (반경 1km 원 + 중심 빨간 점 추가)
         naver.maps.Event.addListener(window.map, "mousedown", function __h3r(e) {
+          if (!e.domEvent) return; // 3D 지원 지도(GL)의 터치는 domEvent 없이 온다 — 우클릭이 아니므로 무시
           if (e.domEvent.button === 2 && !e.__h3tap && window.__h3Defer && window.__h3Defer(function () { e.__h3tap = true; __h3r(e); })) return;
           if (e.domEvent.button !== 2) return; // ✅ 우클릭이 아닐 경우 무시
 
@@ -28850,6 +29014,7 @@ const originalBase64 = event.target.result;
         try {
           state["sigunguSelectedCodes"] = [...(selectedSigunguSet || [])];
         } catch (e) {}
+        delete state.toggleCadastralMap; // 지적편집도는 기억하지 않는다 — 열 때 항상 꺼짐(2026-12-06 사용자)
         return state;
       }
 
@@ -28865,6 +29030,10 @@ const originalBase64 = event.target.result;
           }
           delete state.excludePresale;
         }
+        delete state.toggleCadastralMap; // 예전에 저장해 둔 켜짐 값도 무시
+        // 브라우저의 폼 상태 복원으로 체크가 남아 있어도 끈다
+        const cadEl = document.getElementById("toggleCadastralMap");
+        if (cadEl) cadEl.checked = false;
 
         Object.entries(state).forEach(([id, val]) => {
           const el = document.getElementById(id);
