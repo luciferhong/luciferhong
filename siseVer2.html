@@ -3211,7 +3211,13 @@ function renderSiseMapMarker(apartment) {
            ('차'·'지구'는 남김) ⑥ 그래도 길면 본 이름 끝을 자르되 끝 번호는 남김. 전체 이름은 마우스를 올리면 펼친다. */
         /* 앞의 역 이름(매탄권선역리버파크 → 리버파크)은 그 단지를 가리키지 못하므로 뗀다. 역세권·'…역1단지'는 제외.
            떼고 남는 게 2자 이하이거나 센트럴·하이츠 같은 흔한 말뿐이면(이안의왕역센트럴·디오빌역삼) 떼지 않는다.
-           8자 이내 이름에도 적용 — 같은 동네 이웃(수원역센트럴타운 / 센트럴어반)과 표기 기준을 맞춘다 */
+           아래의 줄임은 모두 이름이 길 때만 적용된다(폭에 들어가면 __snCalc 가 원래 이름을 그대로 쓴다) */
+        /* 이름에서 뗄 수 있는 이 단지의 동 이름. 동 이름보다 긴 지명으로 시작하면 한 덩어리라 떼지 않는다
+           — 홍제원현대가 '원현대'로, 판교원1단지가 '원1단지'로 잘렸다 (2026-12-04) */
+        const __snDong = function () {
+          if (/^(홍제원|판교원)/.test(String(apartment.name || ""))) return "";
+          return String((window.__aptEmd || {})[String(apartment.id)] || "").replace(/(동|읍|면|리|가)$/, "");
+        };
         const __snStn = function (s) {
           const rest = s.replace(/^[^\s(]{2,5}?역\s*(?!세권|\d)(?=[^\s]{2,})/, ""); /* 역 이름은 5자까지 — 그보다 길면 브랜드가 섞인 것(힐스테이트광교중앙역퍼스트) */
           const core = rest.replace(/\([^)]*\)/g, "").trim();
@@ -3221,12 +3227,15 @@ function renderSiseMapMarker(apartment) {
           const GEN = /^(센트럴|하이츠|타운|파크|리버|캐슬|힐|빌|마을|아파트|더|시티)\d*$/;
           const r2a = r1.replace(/(?<=.{3,})(?:파크원|에듀포레)$/, ""); /* 호매실금호어울림에듀포레 → …금호어울림 (아실 표기) */
           const r2 = tooLong && r2a !== r1 && !GEN.test(r2a) ? r2a : r1;
-          /* 이 단지의 법정동 이름(호매실스위첸 → 스위첸, 힐스테이트호매실 → 힐스테이트)은 길이와 상관없이 뗀다 — 아실이 그렇게 한다.
+          /* 긴 이름에서는 이 단지의 법정동 이름을 뗀다(아실 방식). 뗀 뒤에도 앞 이름까지 들어가면 __snCalc 가 되살린다.
              남는 게 3자 미만·숫자로 시작·흔한 말이면 유지 (금곡LG·호매실13단지). aptEmd.json 을 받은 뒤부터 적용 */
-          const emd = String((window.__aptEmd || {})[String(apartment.id)] || "");
-          const stem = emd.replace(/(동|읍|면|리|가)$/, "");
-          if (stem.length >= 2) {
-            const pre = r2.startsWith(stem) ? r2.slice(stem.length) : null;
+          const stem = __snDong();
+          /* 앞의 동 이름을 떼면 그 뒤 '역'도 함께 뗀다(오목천역더리브 → 더리브, 역더리브 X). 역세권·'역1단지'는 제외 */
+          const __noY = function (c) { return c.replace(/^역(?!세권|\d)(?=.{2,})/, ""); };
+          /* 이름이 짧으면(폭 5 이하) 동 이름을 떼지 않는다 — 휘경SK뷰가 SK뷰로 줄던 문제 (2026-11-26 사용자 지시) */
+          const __shortNm = __snW(r2) <= 5;
+          if (!__shortNm && stem.length >= 2) {
+            const pre = r2.startsWith(stem) && !/^(마을|지구|신도시)/.test(r2.slice(stem.length)) ? __noY(r2.slice(stem.length)) : null; /* 신봉마을6단지… 의 '신봉'을 떼면 '마을6단지'만 남는다 — 마을·지구 이름은 동 이름까지 한 덩어리로 둔다 (2026-11-30) */
             const suf = r2.endsWith(stem) ? r2.slice(0, r2.length - stem.length) : null;
             for (const c of [pre, suf]) {
               if (c == null) continue;
@@ -3235,7 +3244,7 @@ function renderSiseMapMarker(apartment) {
             }
           }
           /* 이 단지의 동이 아니어도 다른 단지가 쓰는 동 이름(3자 이상)으로 시작하면 지명이다 — 호매실더센트라고(법정동은 금곡동) → 더센트라고 */
-          if (window.__aptEmd) {
+          if (!__shortNm && window.__aptEmd) {
             let set = window.__aptStemSet;
             if (!set) {
               set = window.__aptStemSet = new Set();
@@ -3243,7 +3252,7 @@ function renderSiseMapMarker(apartment) {
             }
             for (let n = 5; n >= 3; n--) {
               if (r2.length - n < 3 || !set.has(r2.slice(0, n))) continue;
-              const c = r2.slice(n);
+              const c = __noY(r2.slice(n));
               const cc = c.replace(/\([^)]*\)/g, "").trim();
               if (cc.length >= 3 && !/^\d/.test(cc) && !GEN.test(cc)) return c;
             }
@@ -3261,6 +3270,8 @@ function renderSiseMapMarker(apartment) {
           for (const ch of String(str)) { if (__snW(out + ch) > budget) break; out += ch; }
           return out;
         };
+        /* 브랜드 이름 목록 — 긴 것 먼저. 이름을 줄일 때 브랜드는 절대 자르지 않는다(2026-11-18 사용자 지시) */
+        const __snBrandList = function () { return window.__snBrands || (window.__snBrands = ["두산위브", "자이&어울림", "풍림아이원", "테크노밸리", "푸른실크벨리", "신안실크밸리", "해링턴플레이스", "이지더원", "스윗닷홈", "리젠시빌", "동원로얄듀크", "수자인", "칸트리타운", "삼정그린코아", "동일스위트", "화성파크드림", "한신더휴", "중흥S클래스", "일동미라주", "수명산파크", "시티프라디움", "현대홈타운", "삼성홈타운", "호반베르디움", "코오롱하늘채", "하늘채", "신도브래뉴", "유승한내들", "한내들", "코아루", "더테라스", "푸르지오", "래미안", "아이파크", "롯데캐슬", "더샵", "자이", "e편한", "위브", "포레나", "센트레빌", "아너스빌", "어울림", "스위첸", "이안", "우미린", "스타힐스", "스타클래스", "모아미래도", "해링턴", "예가", "굿모닝힐", "유보라", "사랑으로", "리슈빌", "아이유쉘", "써밋", "휴먼빌", "트리븐", "리버티", "호반", "베르디움", "더플래티넘", "SK뷰", "e-편한", "수자인", "꿈에그린", "한라비발디", "비발디", "두산", "대림", "신동아파밀리에", "파밀리에", "라온프라이빗", "라온", "골드클래스", "트레지움", "엘크루", "더힐", "쌍용", "아파트"].sort((x, y) => y.length - x.length)); };
         const __snBase = function (LIM) { /* LIM = 이 이름에 쓸 수 있는 폭(블럭 번호 자리 제외) */
           const orig = String(apartment.name || "");
           let s = __snStn(orig);
@@ -3270,6 +3281,9 @@ function renderSiseMapMarker(apartment) {
           const sd = String(apartment.sidoNm || "").replace(/(특별자치도|특별자치시|특별시|광역시|도)$/, "");
           if (sd.length >= 2) regs.push(sd);
           if (regs.length) s = s.replace(new RegExp("^(?:" + regs.join("|") + ")\\s*(?=.{2,})"), "");
+          if (__snW(s) > LIM) s = s.replace(/^[가-힣]{0,6}?(?:산업기지|산업단지|국가산단)(?=.{2,})/, ""); /* 앞의 산업단지 지명은 하나의 장소다 — 첨단산업기지라인1차 → 라인1차 (2026-11-19 사용자 지시) */
+          if (__snW(s) > LIM) s = s.replace(/^.*?(?=지웰(?:시티)?(?:자이|푸르지오|더샵|래미안|롯데캐슬|아이파크))/, "").replace(/^지웰시티/, "지웰"); /* 신영울산지웰시티자이1단지 → 지웰자이1, 청주지웰시티푸르지오 → 지웰푸르지오 (2026-11-19 사용자 지시) */
+          s = s.replace(/동일파크스위트/, "동일스위트"); /* 동일파크스위트는 브랜드이고 길어서 폭과 상관없이 전부 동일스위트로 줄인다 (2026-11-19 사용자 지시) */
           s = s.replace(/e편한세상/gi, "e편한"); /* 브랜드 약칭 — 아실 방식(더 필요하면 여기에 추가) */
           s = s.replace(/\s*\([^)]*\)/g, "").replace(/\s*아파트\s*$/, "").replace(/\s*아파트(?=\d)/, "");
           /* 'OO N단지 + 시공사/건설사 이름'(신원당1단지동문·옥빛12단지신덕가든)은 번호 뒤를 뗀다 — 신원당1단지, 옥빛12단지(2026-11-06 사용자 지시).
@@ -3277,13 +3291,24 @@ function renderSiseMapMarker(apartment) {
           let __kd = false;
           if (__snW(s) > LIM) {
             const m = s.match(/^(.*?\d+)\s*단지\s*([^\d\s].{1,})$/);
-            if (m && !/^(차|지구|아파트)/.test(m[2])) { s = m[1] + "단지"; __kd = true; }
+            if (m && /(마을|지구)\d+$/.test(m[1]) && !/^(차|지구|아파트)/.test(m[2])) {
+              /* 신봉마을5단지동부센트레빌 → 센트레빌5, 신봉마을2단지동일하이빌 → 동일하이빌2: 마을·지구 번호 단지는 지명보다 브랜드가 1순위 (2026-11-30 사용자 지시) */
+              const nb = m[1].match(/(\d+)$/)[1];
+              const bb = __snBrandList().find((b) => m[2].indexOf(b) >= 0);
+              s = (bb ? bb : m[2].replace(/아파트$/, "")) + nb;
+            } else if (m && !/^(차|지구|아파트)/.test(m[2])) {
+              const SHB = { "풍림아이원": "풍림" }; /* 단지 번호 뒤가 이 브랜드면 약칭을 붙여 이웃 단지와 구분한다: 푸른10단지풍림아이원 → 푸른10풍림 (2026-11-19 사용자 지시). 다른 브랜드는 필요할 때 여기에 추가 */
+              const tb = Object.keys(SHB).find((b) => m[2].startsWith(b));
+              const sh = tb ? m[1] + SHB[tb] : "";
+              if (tb && __snW(sh) <= LIM) s = sh;
+              else { s = m[1] + "단지"; __kd = true; }
+            }
           }
           /* 브랜드 뒤에 붙은 설명어는 뗀다(2026-11-06 사용자 예시): 교동하늘채스카이파크→교동하늘채, 강릉호반베르디움오션→호반베르디움,
              경포대신도브래뉴로얄카운티→신도브래뉴. 브랜드 앞 지명은 남은 이름이 짧으면(폭 6 이하) 두고 길면 뗀다
              (교동하늘채·영진코아루 / 입암강변코아루→강변코아루, 유천유승한내들→유승한내들). 힐스테이트는 따로 처리하므로 제외 */
           if (__snW(s) > LIM) {
-            const B = window.__snBrands || (window.__snBrands = ["호반베르디움", "코오롱하늘채", "하늘채", "신도브래뉴", "유승한내들", "한내들", "코아루", "더테라스", "푸르지오", "래미안", "아이파크", "롯데캐슬", "더샵", "자이", "e편한", "위브", "포레나", "센트레빌", "아너스빌", "어울림", "스위첸", "이안", "우미린", "스타힐스", "스타클래스", "모아미래도", "해링턴", "예가", "굿모닝힐", "유보라", "사랑으로", "리슈빌", "아이유쉘", "써밋", "휴먼빌", "트리븐", "리버티", "호반", "베르디움", "더플래티넘", "SK뷰", "e-편한", "수자인", "꿈에그린", "한라비발디", "비발디", "두산", "대림", "신동아파밀리에", "파밀리에", "라온프라이빗", "라온", "골드클래스", "트레지움", "엘크루", "더힐", "쌍용", "아파트"].sort((x, y) => y.length - x.length));
+            const B = __snBrandList();
             for (const b of B) {
               const i = s.indexOf(b);
               if (i < 0) continue;
@@ -3294,11 +3319,11 @@ function renderSiseMapMarker(apartment) {
                 let head = s.slice(0, i);
                 let cut = head + b + nm;
                 if (head && __snW(head + b) > 6) {
-                  const stem = String((window.__aptEmd || {})[String(apartment.id)] || "").replace(/(동|읍|면|리|가)$/, "");
+                  const stem = __snDong();
                   const set = window.__aptStemSet;
                   for (let n = Math.min(5, head.length); n >= 2 && head; n--) {
                     const p = head.slice(0, n);
-                    if (p === stem || (set && n >= 3 && set.has(p)) || (stem && p.startsWith(stem))) { head = head.slice(n); break; }
+                    if (p === stem || (set && n >= 3 && set.has(p)) || (stem && p.startsWith(stem))) { head = head.slice(n).replace(/^역$/, ""); break; }
                   }
                   if (head === s.slice(0, i) && __snW(b) >= 5) head = ""; /* 어느 동 이름도 아닌 지명(경포대)은 브랜드가 충분히 길면(신도브래뉴) 통째로 뗀다 */
                   cut = head + b + nm;
@@ -3311,15 +3336,14 @@ function renderSiseMapMarker(apartment) {
           if (s.length > 5) s = s.replace(/시티(?=\d|$)/, "");
           if (__snW(s) > LIM) s = s.replace(/(?<=.{3,})더\s*센트(?:럴|라)(?=\d|$)/, ""); /* 호반베르디움더센트럴 → 호반베르디움 (아실 표기) */
           if (__snW(s) > LIM) s = s.replace(/(?<=.{3,})센트럴타운(?=\d|$)/, ""); /* 모아미래도센트럴타운1단지 → 모아미래도1 (사용자 지정) */
-          if (__snW(s) > LIM + 2) s = s.replace(/타운(?=\d|$)/, ""); /* 모아미래도센트럴타운1단지 → 모아미래도센트럴1 (낱말 중간에서 잘리는 것보다 낫다) */
+          if (__snW(s) > LIM + 2) s = s.replace(/(?<!홈)타운(?=\d|$)/, ""); /* 모아미래도센트럴타운1단지 → 모아미래도센트럴1 (낱말 중간에서 잘리는 것보다 낫다). 현대홈타운은 브랜드라 제외 */
           if (!__kd || __snW(s) > LIM) s = s.replace(/(\d+)\s*단지$/, "$1");
           s = s.replace(/\s+/g, " ").trim();
           if (!s) return orig;
           /* 아직 길면 이 단지의 법정동 이름(곡반정동 → 곡반정현대아이파크의 '곡반정')을 뗀다 */
           if (__snW(s) > LIM) {
-            const emd = String((window.__aptEmd || {})[String(apartment.id)] || "");
-            const stem = emd.replace(/(동|읍|면|리|가)$/, "");
-            if (stem.length >= 2 && s.startsWith(stem) && s.length - stem.length >= 2) s = s.slice(stem.length);
+            const stem = __snDong();
+            if (stem.length >= 2 && s.startsWith(stem) && s.length - stem.length >= 2 && !/^(마을|지구|신도시)/.test(s.slice(stem.length))) s = s.slice(stem.length).replace(/^역(?!세권|\d)(?=.{2,})/, "");
             else if (stem.length >= 2 && s.endsWith(stem) && s.length - stem.length >= 3) s = s.slice(0, s.length - stem.length); /* 힐스테이트호매실 → 힐스테이트 */
           }
           /* 아직 길면 이름 가운데 낀 이 단지의 시군구명을 뗀다(힐스테이트수원파크포레 → 힐스테이트파크포레),
@@ -3329,36 +3353,119 @@ function renderSiseMapMarker(apartment) {
             if (i > 0 && s.length - sg.length >= 3 && s[i + sg.length] !== "역") s =s.slice(0, i) + s.slice(i + sg.length);
           }
           if (__snW(s) > LIM) s = s.replace(/힐스테이트/, "힐스");
+          if (__snW(s) > LIM) s = s.replace(/반도보라(?=.{2,})/, "반도"); /* 반도보라빌리지1 → 반도빌리지1 (2026-11-18 사용자 지시) */
+          if (__snW(s) > LIM) s = s.replace(/현대성우오스타[^\d]*/, "현대성우"); /* 현대성우오스타1 → 현대성우1, 현대성우오스타코아루 → 현대성우 (2026-11-18 사용자 지시 — 브랜드 우선) */
           /* 아직 길면 앞의 마을·신도시·지구·뉴타운·시범 지명(과 그 뒤 'N단지')을 떼어 브랜드가 보이게 한다(최대 2번) */
           for (let i = 0; i < 2 && __snW(s) > LIM; i++) {
             const t2 = s.replace(/^.*?(?:신도시|신시가지|뉴타운|마을|지구|시범단지|시범|국제도시|기업도시|혁신도시)(?:\d+단지)?(?=.{3,})/, "");
-            if (t2 === s) break;
+            if (t2 === s || /^\d/.test(t2)) break; /* 신봉마을6단지 → '6단지'만 남는 것 방지 */
             s = t2;
           }
           if (__snW(s) <= LIM) return s;
+          /* 아직 넘치면 이름 끝을 자르기 전에 앞의 지역·시공사 이름을 뗀다(낱말이 중간에서 끊기는 것보다 낫다 — 2026-11-18 사용자 지시):
+             영남비취타운2차 → 비취타운2차, 주영더팰리스2차 → 더팰리스2차, 현대성우오스타1 → 성우오스타1.
+             떼고 남는 이름이 4자 미만이면(현대홈타운 → 홈타운) 떼지 않는다. 최대 2번, 폭에 들어올 때만 적용 */
+          {
+            const PRE = window.__snPre || (window.__snPre = ["현대", "부영", "한신", "주영", "벽산", "영남", "세광", "한화", "한일", "무등", "삼화", "영조", "우방", "한성", "청구", "태왕", "이튼", "한국", "제일", "유창", "풍림", "석미", "신명", "삼주", "LG", "대방", "한양", "대우", "삼성", "신성", "신원", "협성", "삼익", "우성", "건영", "동부", "남광", "삼부", "대동", "경동", "진흥", "대명", "계룡", "효성", "동아", "동양", "동신", "성우", "일신", "삼환", "극동", "임광", "대성", "한솔", "금강", "에이스", "엘에이치", "한강"].sort((x, y) => y.length - x.length));
+            const mm = s.match(/^(.*?)(\d+(?:[,~]\d+)*(?:차|지구)?)$/);
+            const num = mm ? mm[2] : "";
+            let c = mm ? mm[1] : s;
+            const stemSet = window.__aptStemSet;
+            const myStem = __snDong();
+            let dropped = false;
+            for (let g = 0; g < 2 && __snW(c + num) > LIM; g++) {
+              let cut = 0;
+              for (let n = Math.min(5, c.length - 4); n >= 2 && !cut; n--) {
+                const p = c.slice(0, n);
+                if ((PRE.indexOf(p) >= 0 || (myStem.length >= 2 && p === myStem) || (stemSet && n >= 3 && stemSet.has(p)))
+                  && !__snBrandList().some((b) => { const bi = c.indexOf(b); return bi >= 0 && bi < n && bi + b.length > n; })) cut = n; /* 브랜드를 가로질러 떼지 않는다(현대홈타운 → 홈타운 방지) */
+              }
+              if (!cut) break;
+              c = c.slice(cut).replace(/^역(?!세권|\d)(?=.{2,})/, "");
+              dropped = true;
+            }
+            if (dropped && __snW(c + num) <= LIM) return c + num; /* 폭에 들어올 때만 적용 — 못 들어오면 아래의 기존 줄임으로 */
+          }
+          /* 브랜드는 절대 자르지 않는다 — 자르는 자리가 브랜드 한가운데면 브랜드를 통째로 남기고, 앞의 지명은 자리가 넘치지 않을 때만 붙인다
+             (2026-11-18 사용자 지시): 위례아이파크2차 → 아이파크2차, 에코시티더샵4차 → 더샵4차, 호반베르디움더레이크2차 → 호반베르디움2차,
+             코오롱하늘채2차 → 코오롱하늘채2차(브랜드가 우선이라 폭을 넘어도 유지) */
+          {
+            const BL = window.__snBrands2 || (window.__snBrands2 = __snBrandList().concat(["펜테리움", "아델리움", "미소지움", "풍경채"]).filter((x) => x !== "아파트").sort((x, y) => y.length - x.length));
+            const m3 = s.match(/^(.*?)((?:\d+차)?\d+(?:[,~]\d+)*(?:차|지구)?)$/); /* 4차2단지의 '4차2'를 번호로 통째로 남긴다 */
+            const num3 = m3 ? m3[2] : "";
+            const core3 = m3 ? m3[1] : s;
+            const room3 = LIM - __snW(num3);
+            const kept3 = room3 >= 2 ? __snCut(core3, room3) : __snCut(s, LIM - 0.8);
+            /* 타운·맨션·밸리 같은 낱말은 브랜드 목록에 없어도 중간에서 자르지 않는다(실크벨 ✕ → 실크벨리, 2026-11-19 사용자 지시).
+               낱말 앞 두 글자까지 한 덩어리로 남기고(로얄맨션, 보성타운) 그 앞 지명을 줄여 폭을 맞춘다 */
+            const UL = BL.map((x) => [x, 0]).concat(["타운", "맨션", "밸리", "벨리", "빌리지", "하이츠", "스위트", "사이드", "그린빌", "에듀파크", "프리미엄"].map((x) => [x, 2]));
+            for (const [b0, ext] of UL) {
+              const p0 = core3.indexOf(b0);
+              if (p0 < 0 || !(p0 + b0.length > kept3.length && (ext > 0 ? p0 < kept3.length : true))) continue; /* 브랜드가 잘리는 자리에 걸치거나 통째로 잘려 나갈 때 모두 브랜드를 남긴다(검암역로열파크씨티푸르지오 → 푸르지오1) */
+              const p3 = Math.max(0, p0 - ext);
+              const b = core3.slice(p3, p0 + b0.length);
+              let head = core3.slice(0, p3);
+              const PRE2 = window.__snPre || [];
+              const stemSet3 = window.__aptStemSet;
+              const myStem3 = __snDong();
+              for (let g = 0; g <= 3; g++) {
+                if (__snW(head + b + num3) <= LIM || !head) break;
+                let cut3 = 0;
+                for (let n = Math.min(5, head.length); n >= 2 && !cut3; n--) {
+                  const q = head.slice(0, n);
+                  if (PRE2.indexOf(q) >= 0 || (myStem3.length >= 2 && q === myStem3) || (stemSet3 && n >= 3 && stemSet3.has(q))) cut3 = n;
+                }
+                if (!cut3) { head = ""; break; }
+                head = head.slice(cut3);
+              }
+              if (__snW(head + b + num3) > LIM) head = "";
+              if (!head) {
+                /* 앞 지명은 못 붙여도, 브랜드 바로 앞의 시공사 이름(두산위브·효성해링턴플레이스)은 들어가면 같이 남긴다 */
+                const full = core3.slice(0, p3);
+                const co = ["두산", "효성", "동원", "한양", "대림", "한화", "호반", "롯데", "삼성", "대우", "쌍용", "신동아", "중흥", "금강", "우방", "한신"].find((x) => full.endsWith(x) && __snW(x + b + num3) <= LIM);
+                if (co) head = co;
+              }
+              /* 원래 이름이 'N단지'로 끝나고 자리가 남으면 '단지'를 되살린다(용인행정타운두산위브3단지 → 두산위브3단지) */
+              const dj = /^\d+$/.test(num3) && /\d+단지$/.test(String(apartment.name || "").replace(/\([^)]*\)/g, "")) && __snW(head + b + num3 + "단지") <= LIM ? "단지" : "";
+              return head + b + num3 + dj;
+            }
+          }
           const t = s.match(/^(.*?)(\d+(?:[,~]\d+)*(?:차|지구)?)$/); /* 5,6단지·1,2,3차 같은 번호 목록은 통째로 남긴다 */
           if (t && t[1]) {
             const room = LIM - __snW(t[2]);
-            return room >= 2 ? __snCut(t[1], room) + t[2] : __snCut(s, LIM - 0.8) + "…";
+            return room >= 2 ? __snCut(t[1], room).replace(/(?<=\D)\d+$/, "") + t[2] : __snCut(s, LIM - 0.8) + "…"; /* 4차2단지가 '42'로 붙지 않게, 잘리고 남은 끝 숫자는 뗀다 */
           }
           return __snCut(s, LIM - 0.8) + "…";
         };
         /* 끝의 숫자 괄호(현대(1240) 등)는 구분 정보라 줄인 이름 + 괄호가 마커 폭(8자)에 들어가면 남긴다 */
         const __snCalc = function () {
           const nm = String(apartment.name || "");
-          const fixed = window.__aptShort && window.__aptShort[String(apartment.id)]; /* 고정표(아실 표기)가 있으면 규칙보다 우선 */
-          if (fixed) return fixed;
           const LW = 7; /* 쓸 수 있는 폭 — 상자(≈8자)에 좌우 여백이 남는 정도. 여백 없이 꽉 차는 이름부터 보정한다(2026-11-06) */
-          if (__snW(nm) <= LW) return __snStn(nm); /* 전제: 여백이 남게 들어가면 줄이지 않는다 */
+          if (__snW(nm) <= LW) return nm; /* 이름을 줄이는 것은 길 때뿐 — 들어가면 동·역 이름도 떼지 않고 원래 이름 그대로 (2026-12-05 사용자 지시) */
+          /* 길어서 줄일 때도 앞 이름까지 폭에 들어가면 떼지 않는다(상도푸르지오클라베뉴 → 푸르지오 ✕, 상도푸르지오) */
+          const keep = function (c, blk) {
+            const o = nm.replace(/\([^)]*\)/g, "").replace(/e편한세상/gi, "e편한").replace(/\s+/g, "");
+            const i = o.indexOf(c);
+            if (i > 0 && __snW(o.slice(0, i + c.length) + blk) <= LW) return o.slice(0, i + c.length) + blk;
+            /* 'N차'는 이웃 단지를 가르는 번호라 버리지 않는다 — 이름에 바로 붙어 있던 것이면 폭을 살짝(0.5) 넘어도 남긴다
+               (자양10차현대홈타운 → 현대홈타운 ✕, 10차현대홈타운 — 7·8·9차와 같은 표기, 2026-12-05) */
+            const m = o.match(/(\d+)차/);
+            if (m && c.indexOf(m[1]) < 0) {
+              for (const t of [m[0] + c, c + m[0]]) if (o.indexOf(t) >= 0 && __snW(t + blk) <= LW + 0.5) return t + blk;
+            }
+            return c + blk;
+          };
+          const fixed = window.__aptShort && window.__aptShort[String(apartment.id)]; /* 고정표(아실 표기)가 있으면 규칙보다 우선 */
+          if (fixed) return keep(fixed, "");
           /* 괄호 안의 지구·블럭 번호는 이름 끝에 붙여 남긴다(아실 방식) — 킨텍스원시티(1블럭)→…1, 힐스테이트태전(5지구C4블럭)→…5, (C1블럭)→C1 */
           let blk = "";
           const pb = nm.match(/\(([^)]*)\)\s*$/);
           if (pb) {
             const g = pb[1].match(/(\d+)\s*지구/);
             const k = pb[1].match(/([A-Za-z]*\d+)\s*(?:블럭|블록|BL)/i);
-            blk = g && k ? g[1] + k[1] : g ? g[1] : k ? k[1] : ""; /* 5지구C4블럭 → 5C4 (같은 지구의 블럭끼리 겹치지 않게) */
+            blk = g && k ? g[1] + k[1] : g ? g[1] : k ? k[1] : /^[A-Za-z]$/.test(pb[1].trim()) ? pb[1].trim() : ""; /* LG빌리지5차(A)·(B)는 A·B 를 남겨 구분 */ /* 5지구C4블럭 → 5C4 (같은 지구의 블럭끼리 겹치지 않게) */
           }
-          const b = __snBase(LW - __snW(blk)) + blk;
+          const b = keep(__snBase(LW - __snW(blk)), blk);
           const pm = nm.match(/\((\d{2,})\)\s*$/);
           return pm && !blk && !/…$/.test(b) && __snW(b + "(" + pm[1] + ")") <= LW ? b + "(" + pm[1] + ")" : b;
         };
