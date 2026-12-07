@@ -5386,7 +5386,7 @@ async function exportSiseToExcel() {
             return /^-?\d+(\.\d+)?$/.test(t) ? Number(t) : t;
         };
         // 시세는 억 단위(7.6)로 적는다 → 만원 단위 열을 옆에 붙인다. 숫자가 아닌 칸은 비운다.
-        const toMan = v => typeof v === "number" ? Math.round(v * 10000) : "";
+        const toMan = v => { const n = typeof v === "number" ? v : Number((/^\(저\)(\d+(?:\.\d+)?)$/.exec(v) || [])[1]); return Number.isFinite(n) ? Math.round(n * 10000) : ""; };
 
         const rows = [];
         for (const rec of records) {
@@ -5941,7 +5941,16 @@ const filteredData = data.filter(row => {
       const esc = t => String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;");
       const cell = (t, al) => `<span style="text-align:${al};white-space:nowrap">${esc(t)}</span>`;
       const etc = (d.기타 !== undefined && d.기타 !== null && d.기타 !== "") ? "/" + d.기타 : "";
-      row.innerHTML = cell(d.평형 + ")", "right") + cell(fmt(d.매매Display, d.매매), "right") + cell("/", "center") + cell(fmt(d.전세Display, d.전세), "left") + cell(etc, "left");
+      /* (저) 가격: 같은 단지에서 가장 긴 정수 자릿수에 모자란 만큼만 (저) 뒤를 숫자 폭으로 비운다 → (저)·소수점이 함께 맞는다 */
+      const digits = t => (String(t).replace(/^\(저\)/, "").match(/^\d*/)[0]).length;
+      const pcell = key => {
+        const t = fmt(d[key + "Display"], d[key]);
+        if (!t.startsWith("(저)")) return cell(t, "right");
+        const n = Math.max(...filteredData.map(r => digits(fmt(r[key + "Display"], r[key])))) - digits(t);
+        const pad = n > 0 ? `<span style="visibility:hidden">${"0".repeat(n)}</span>` : "";
+        return `<span style="text-align:right;white-space:nowrap">(저)${pad}${esc(t.slice(3))}</span>`;
+      };
+      row.innerHTML = cell(d.평형 + ")", "right") + pcell("매매") + cell("/", "center") + pcell("전세") + cell(etc, "left");
       row.style.cssText = `background:${rbg};color:${rtx};font-size:11px;font-weight:bold;font-variant-numeric:tabular-nums;display:grid;grid-column:1/-1;grid-template-columns:subgrid;column-gap:3px;white-space:nowrap;padding:1px 3px;line-height:14px;border-radius:3px;box-shadow:1px 2px 3px rgba(0,0,0,0.3);`;
       wrapper.appendChild(row);
       return;
@@ -5954,7 +5963,7 @@ const filteredData = data.filter(row => {
     card.style.border = "1px solid black";
     card.style.borderRadius = "4px";
     card.style.overflow = "hidden";
-    card.style.width = "32px";
+    card.style.minWidth = "32px";
     card.style.fontSize = "11px";
     card.style.boxShadow = "1px 1px 3px rgba(0,0,0,0.2)";
 
@@ -7717,7 +7726,7 @@ function adjustMarkerOverlap() {
     });
   });
 
-  const ITERS = 20;
+  const ITERS = 40;
   const MAX_SHIFT = 250;
   const clamp = v => Math.max(-MAX_SHIFT, Math.min(MAX_SHIFT, v));
 
@@ -7731,9 +7740,9 @@ function adjustMarkerOverlap() {
         const overlapY = (a.h + b.h) / 2 - Math.abs(ay - by);
         if (overlapX <= 0 || overlapY <= 0) continue;
 
-        // 최소 겹침 축으로만 밀어서 빠른 수렴 (SAT 방식)
+        // 옆으로 벌리는 것이 우선. 세로 겹침이 아주 얕을 때만 위아래로 민다
         let pdx = 0, pdy = 0;
-        if (overlapX <= overlapY) {
+        if (overlapY >= overlapX * 0.3) {
           const push = overlapX / 2 + 1;
           const dir = ax >= bx ? 1 : -1;
           pdx = dir * push;
