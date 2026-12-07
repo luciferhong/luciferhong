@@ -163,13 +163,39 @@
 			box-shadow: 0 2px 8px rgba(0,0,0,0.15);
 		}
 
+		/* 공급테이블(시군구 × 년월 캘린더) 전체 화면 창 — 지도·시군구 드롭다운(10001)보다 항상 위 */
+		#supCal { position: fixed; inset: 0; z-index: 20000; background: #fff; display: none; flex-direction: column; font-size: 13px; }
+		#supCal.open { display: flex; }
+		#supCal .scBar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; padding: 8px 12px; border-bottom: 1px solid #ccc; background: #f9f9f9; }
+		#supCal .scBar b { font-size: 16px; }
+		#supCal .scBar label { display: inline-flex; gap: 4px; align-items: center; }
+		#supCal .scBar .scx { margin-left: auto; cursor: pointer; font-size: 14px; }
+		#supCal .scLeg { display: inline-block; width: 80px; height: 10px; background: linear-gradient(90deg,#fff3f0,#c81e28); border: 1px solid #ccc; vertical-align: middle; }
+		#scWrap { flex: 1; overflow: auto; position: relative; }
+		#scTbl { border-collapse: separate; border-spacing: 0; background: #fff; }
+		#scTbl th, #scTbl td { border-right: 1px solid #e3e6ec; border-bottom: 1px solid #e3e6ec; padding: 0; text-align: center; font-variant-numeric: tabular-nums; }
+		#scTbl td.c { min-width: 44px; height: 26px; font-size: 11.5px; cursor: pointer; }
+		#scTbl td.c:hover { outline: 2px solid #222; outline-offset: -2px; }
+		#scTbl th.yr { background: #e4e8f0; font-size: 12px; position: sticky; top: 0; z-index: 3; padding: 3px 0; }
+		#scTbl th.ym { background: #f0f2f6; font-size: 11px; position: sticky; top: 24px; z-index: 3; padding: 2px 0; }
+		#scTbl th.nm { position: sticky; left: 0; z-index: 4; background: #f0f2f6; min-width: 84px; text-align: left; padding: 0 8px; cursor: pointer; white-space: nowrap; }
+		#scTbl th.tot { position: sticky; left: 92px; z-index: 4; background: #f0f2f6; min-width: 62px; cursor: pointer; }
+		#scTbl thead th.nm, #scTbl thead th.tot { z-index: 6; top: 0; }
+		#scTbl tr.sum td, #scTbl tr.sum th { background: #fdeceb; font-weight: 700; }
+		#scTbl .now { box-shadow: inset 2px 0 #333, inset -2px 0 #333; }
+		#scDetail { display: none; max-height: 40%; overflow: auto; border-top: 2px solid #c81e28; box-shadow: 0 -2px 10px rgba(0,0,0,.2); }
+		#scDetail .scDb { position: sticky; top: 0; background: #fff; padding: 6px 12px; border-bottom: 1px solid #ccc; display: flex; gap: 10px; align-items: center; }
+		#scDetail .scDb button { margin-left: auto; cursor: pointer; }
+		#scDetail table { width: 100%; border-collapse: collapse; }
+		#scDetail th, #scDetail td { padding: 3px 8px; text-align: left; border-bottom: 1px solid #e3e6ec; }
+		#scDetail .r { text-align: right; }
     </style>
 
 
 </head>
 <body>
 
-<h1>[루시퍼홍] 홍급지도 <span style="font-size: 14px; color: gray;">(공급데이터 업데이트: 2026-10-09)</span></h1>
+<h1>[루시퍼홍] 홍급지도 <span style="font-size: 14px; color: gray;">(공급데이터 업데이트: 2026-12-07)</span></h1>
 <div id="filterContainer">
     <label>시도: <select id="sidoFilter" style="width: 100px;"></select></label>
     <label>시군구:</label>
@@ -192,6 +218,7 @@
 
 <button id="markerAdjustBtn" type="button" title="겹친 라벨을 자동으로 밀어 펼침">라벨 위치조정</button>
 <button id="markerResetBtn" type="button" title="라벨 위치 초기화">라벨 위치초기화</button>
+<button id="supCalBtn" type="button" title="시군구 × 년월 입주(공급) 캘린더">📅 공급테이블</button>
 <button id="searchBtn">조회</button> (조회기간을 길게 하면 화면이 버벅일 수 있습니다! 5년 이내를 권장합니다)
    
 </div>
@@ -978,6 +1005,123 @@ function updateMarkerSelection(markerElement, isSelected) {
     });
 });
 
+</script>
+
+<!-- 공급테이블: 시군구(또는 읍면동) × 입주 년월 캘린더. 데이터는 위와 같은 supplyApt.txt. 시도·시군구 필터로 조회 -->
+<div id="supCal">
+  <div class="scBar">
+    <b>📅 공급테이블</b>
+    <label>시도 <select id="scSido"></select></label>
+    <label>시군구 <select id="scGu"></select></label>
+    <label>지표 <select id="scMetric"><option value="hh">총세대수 합</option><option value="cnt">단지 수</option></select></label>
+    <label>기간 <input type="month" id="scFrom"> ~ <input type="month" id="scTo"></label>
+    <label>정렬 <select id="scSort"><option value="name">이름순</option><option value="tot">합계 큰 순</option></select></label>
+    <span id="scInfo" style="color:#666;font-size:12px"></span>
+    <span style="color:#666;font-size:12px">적음 <span class="scLeg"></span> 많음 · 칸을 누르면 단지 목록 · 시군구를 고르면 읍면동별로 나눔</span>
+    <span class="scx" id="scClose">닫기 ✕</span>
+  </div>
+  <div id="scWrap"><table id="scTbl"></table></div>
+  <div id="scDetail"></div>
+</div>
+<script>
+(function () {
+  const NOW = new Date().getFullYear() + "-" + String(new Date().getMonth() + 1).padStart(2, "0");
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const fmt = n => n.toLocaleString("ko-KR");
+  let ROWS = null, cell = {}, rowTot = {}, colTot = {}, allList = [];
+
+  function monthsBetween(a, b) {
+    const out = []; let [y, m] = a.split("-").map(Number); const [y2, m2] = b.split("-").map(Number);
+    while (y < y2 || (y === y2 && m <= m2)) { out.push(y + "-" + String(m).padStart(2, "0")); if (++m > 12) { m = 1; y++; } }
+    return out;
+  }
+  async function ensureData() {
+    if (ROWS) return;
+    const txt = await (await fetch("supplyApt.txt")).text();
+    ROWS = [];
+    txt.trim().split("\n").slice(1).forEach(ln => {
+      const c = ln.replace(/\r$/, "").split("\t");
+      if (!/^\d{4}-\d{2}/.test(c[6] || "")) return;
+      ROWS.push({ sido: c[0], gu: c[1], dong: c[2], name: c[4], ym: c[6].slice(0, 7), hh: parseInt(c[7]) || 0, price: parseFloat(c[9]) || 0, builder: c[10] });
+    });
+    const yms = ROWS.map(r => r.ym).sort();
+    $("scFrom").min = $("scTo").min = yms[0]; $("scFrom").max = $("scTo").max = yms[yms.length - 1];
+    $("scFrom").value = (new Date().getFullYear() - 2) + "-01"; $("scTo").value = yms[yms.length - 1];
+    const sidos = [...new Set(ROWS.map(r => r.sido))].sort((a, b) => a.localeCompare(b, "ko"));
+    $("scSido").innerHTML = '<option value="">전체</option>' + sidos.map(s => '<option>' + esc(s) + '</option>').join("");
+  }
+  function fillGu() {
+    const s = $("scSido").value;
+    const gus = [...new Set(ROWS.filter(r => !s || r.sido === s).map(r => r.gu))].sort((a, b) => a.localeCompare(b, "ko"));
+    $("scGu").innerHTML = '<option value="">전체</option>' + gus.map(g => '<option>' + esc(g) + '</option>').join("");
+  }
+
+  function render() {
+    const from = $("scFrom").value, to = $("scTo").value, metric = $("scMetric").value, sido = $("scSido").value, gu = $("scGu").value;
+    if (!from || !to || from > to) return;
+    const months = monthsBetween(from, to);
+    const val = l => metric === "hh" ? l.reduce((s, r) => s + r.hh, 0) : l.length;
+    // 행 기준: 시군구 선택 시 읍면동, 아니면 시군구(시도 전체면 "시도 시군구")
+    const keyOf = r => gu ? r.dong : (sido ? r.gu : r.sido + " " + r.gu);
+    cell = {}; rowTot = {}; colTot = {}; months.forEach(m => colTot[m] = []);
+    const src = ROWS.filter(r => (!sido || r.sido === sido) && (!gu || r.gu === gu) && r.ym >= from && r.ym <= to);
+    src.forEach(r => { const k = keyOf(r); ((cell[k] ||= {})[r.ym] ||= []).push(r); (rowTot[k] ||= []).push(r); colTot[r.ym].push(r); });
+    allList = src;
+    const keys = Object.keys(rowTot);
+    if ($("scSort").value === "tot") keys.sort((a, b) => val(rowTot[b]) - val(rowTot[a]) || a.localeCompare(b, "ko"));
+    else keys.sort((a, b) => a.localeCompare(b, "ko"));
+    let max = 1; keys.forEach(k => months.forEach(m => { const v = val((cell[k] || {})[m] || []); if (v > max) max = v; }));
+    const color = v => { if (!v) return ""; const t = Math.sqrt(v / max), a = [255, 243, 240], b = [200, 30, 40];
+      return "background:rgb(" + a.map((x, i) => Math.round(x + (b[i] - x) * t)) + ");" + (t > .55 ? "color:#fff" : ""); };
+    const years = []; months.forEach(m => { const y = m.slice(0, 4), l = years[years.length - 1]; if (l && l.y === y) l.n++; else years.push({ y, n: 1 }); });
+    const label = gu ? "읍면동" : "시군구";
+    let h = '<thead><tr><th class="nm" rowspan="2">' + label + '</th><th class="tot" rowspan="2">합계</th>' +
+      years.map(y => '<th class="yr" colspan="' + y.n + '">' + y.y + '</th>').join("") + '</tr><tr>' +
+      months.map(m => '<th class="ym' + (m === NOW ? " now" : "") + '">' + parseInt(m.slice(5)) + '월</th>').join("") + '</tr></thead><tbody>';
+    h += '<tr class="sum"><th class="nm" data-k="*" data-m="">' + esc(gu || sido || "전국") + ' 전체</th><th class="tot" data-k="*" data-m="">' + fmt(val(src)) + '</th>' +
+      months.map(m => { const v = val(colTot[m]); return '<td class="c' + (m === NOW ? " now" : "") + '" data-k="*" data-m="' + m + '">' + (v ? fmt(v) : "") + '</td>'; }).join("") + '</tr>';
+    keys.forEach(k => {
+      h += '<tr><th class="nm" data-k="' + esc(k) + '" data-m="">' + esc(k) + '</th><th class="tot" data-k="' + esc(k) + '" data-m="">' + fmt(val(rowTot[k])) + '</th>' +
+        months.map(m => { const v = val((cell[k] || {})[m] || []); return '<td class="c' + (m === NOW ? " now" : "") + '" data-k="' + esc(k) + '" data-m="' + m + '" style="' + color(v) + '">' + (v ? fmt(v) : "") + '</td>'; }).join("") + '</tr>';
+    });
+    $("scTbl").innerHTML = h + "</tbody>";
+    $("scInfo").textContent = fmt(src.length) + "개 단지 · " + fmt(src.reduce((s, r) => s + r.hh, 0)) + "세대";
+    const nowTh = $("scTbl").querySelector("th.ym.now"); if (nowTh) $("scWrap").scrollLeft = Math.max(0, nowTh.offsetLeft - 300);
+    $("scDetail").style.display = "none";
+  }
+  function showDetail(k, m) {
+    let list, title;
+    if (k === "*") { list = m ? colTot[m] : allList; title = "전체" + (m ? " · " + m : ""); }
+    else if (!m) { list = rowTot[k] || []; title = k + " · 선택 기간 전체"; }
+    else { list = (cell[k] || {})[m] || []; title = k + " · " + m; }
+    if (!list.length) { $("scDetail").style.display = "none"; return; }
+    list = list.slice().sort((a, b) => a.ym.localeCompare(b.ym) || a.sido.localeCompare(b.sido, "ko") || a.gu.localeCompare(b.gu, "ko") || b.hh - a.hh);
+    $("scDetail").innerHTML = '<div class="scDb"><b>' + esc(title) + '</b><span>' + list.length + '개 단지 · ' + fmt(list.reduce((s, r) => s + r.hh, 0)) + '세대</span><button type="button" id="scDx">닫기 ✕</button></div>' +
+      '<table><tr><th>입주</th><th>시도</th><th>시군구</th><th>읍면동</th><th>단지명</th><th class="r">세대</th><th class="r">분양가(3.3㎡, 만원)</th><th>시공사</th></tr>' +
+      list.map(r => '<tr><td>' + r.ym + '</td><td>' + esc(r.sido) + '</td><td>' + esc(r.gu) + '</td><td>' + esc(r.dong) + '</td><td>' + esc(r.name) + '</td><td class="r">' + fmt(r.hh) +
+        '</td><td class="r">' + (r.price ? fmt(r.price) : "") + '</td><td>' + esc(r.builder === "없음" ? "" : r.builder) + '</td></tr>').join("") + '</table>';
+    $("scDetail").style.display = "block";
+    $("scDx").onclick = () => { $("scDetail").style.display = "none"; };
+  }
+
+  $("supCalBtn").addEventListener("click", async () => {
+    $("supCal").classList.add("open");
+    if (!ROWS) {
+      $("scInfo").textContent = "불러오는 중…";
+      await ensureData();
+      // 지도 쪽에서 고른 시도가 있으면 그걸로, 없으면 서울
+      let s = ""; try { s = (typeof selectedSido !== "undefined" && selectedSido) || ""; } catch (e) {}
+      $("scSido").value = [...$("scSido").options].some(o => o.value === s) ? s : "서울";
+      fillGu(); render();
+    }
+  });
+  $("scClose").addEventListener("click", () => $("supCal").classList.remove("open"));
+  document.addEventListener("keydown", e => { if (e.key === "Escape") $("supCal").classList.remove("open"); });
+  $("scSido").addEventListener("change", () => { fillGu(); render(); });
+  ["scGu", "scMetric", "scFrom", "scTo", "scSort"].forEach(id => $(id).addEventListener("change", render));
+  $("scTbl").addEventListener("click", e => { const t = e.target.closest("[data-k]"); if (t) showDetail(t.dataset.k, t.dataset.m); });
+})();
 </script>
 
 </body>
