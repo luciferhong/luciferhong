@@ -170,6 +170,14 @@
 		#supCal .scBar b { font-size: 16px; }
 		#supCal .scBar label { display: inline-flex; gap: 4px; align-items: center; }
 		#supCal .scBar .scx { margin-left: auto; cursor: pointer; font-size: 14px; }
+		#supCal .scDd { position: relative; display: inline-block; }
+		#supCal #scGuBtn { padding: 2px 8px; border: 1px solid #888; background: #fff; cursor: pointer; font-size: 13px; }
+		#supCal #scGuPanel { display: none; position: absolute; left: 0; top: 100%; margin-top: 2px; z-index: 5; width: 300px; max-height: 60vh; overflow: auto; background: #fff; border: 1px solid #888; box-shadow: 0 4px 12px rgba(0,0,0,.2); padding: 6px; }
+		#supCal #scGuPanel.open { display: block; }
+		#supCal #scGuPanel .top { display: flex; gap: 10px; padding-bottom: 4px; margin-bottom: 4px; border-bottom: 1px solid #ddd; }
+		#supCal #scGuPanel .top a { cursor: pointer; color: #c81e28; }
+		#supCal #scGuList { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 6px; }
+		#supCal #scGuList label { display: flex; gap: 4px; align-items: center; cursor: pointer; white-space: nowrap; }
 		#supCal .scLeg { display: inline-block; width: 80px; height: 10px; background: linear-gradient(90deg,#fff3f0,#c81e28); border: 1px solid #ccc; vertical-align: middle; }
 		#scWrap { flex: 1; overflow: auto; position: relative; }
 		#scTbl { border-collapse: separate; border-spacing: 0; background: #fff; }
@@ -1012,12 +1020,12 @@ function updateMarkerSelection(markerElement, isSelected) {
   <div class="scBar">
     <b>📅 공급테이블</b>
     <label>시도 <select id="scSido"></select></label>
-    <label>시군구 <select id="scGu"></select></label>
+    <span class="scDd"><button type="button" id="scGuBtn">시군구: 전체 ▾</button><div id="scGuPanel"><div class="top"><a id="scGuClr">전체 해제</a><a id="scGuOk">닫기</a></div><div id="scGuList"></div></div></span>
     <label>지표 <select id="scMetric"><option value="hh">총세대수 합</option><option value="cnt">단지 수</option></select></label>
     <label>기간 <input type="month" id="scFrom"> ~ <input type="month" id="scTo"></label>
     <label>정렬 <select id="scSort"><option value="name">이름순</option><option value="tot">합계 큰 순</option></select></label>
     <span id="scInfo" style="color:#666;font-size:12px"></span>
-    <span style="color:#666;font-size:12px">적음 <span class="scLeg"></span> 많음 · 칸을 누르면 단지 목록 · 시군구를 고르면 읍면동별로 나눔</span>
+    <span style="color:#666;font-size:12px">적음 <span class="scLeg"></span> 많음 · 칸을 누르면 단지 목록 · 시군구 1곳만 고르면 읍면동별, 여러 곳은 시군구별</span>
     <span class="scx" id="scClose">닫기 ✕</span>
   </div>
   <div id="scWrap"><table id="scTbl"></table></div>
@@ -1051,21 +1059,29 @@ function updateMarkerSelection(markerElement, isSelected) {
     const sidos = [...new Set(ROWS.map(r => r.sido))].sort((a, b) => a.localeCompare(b, "ko"));
     $("scSido").innerHTML = '<option value="">전체</option>' + sidos.map(s => '<option>' + esc(s) + '</option>').join("");
   }
+  const guSel = new Set();   // 선택한 시군구 ("시도|시군구"). 비어 있으면 전체
   function fillGu() {
     const s = $("scSido").value;
-    const gus = [...new Set(ROWS.filter(r => !s || r.sido === s).map(r => r.gu))].sort((a, b) => a.localeCompare(b, "ko"));
-    $("scGu").innerHTML = '<option value="">전체</option>' + gus.map(g => '<option>' + esc(g) + '</option>').join("");
+    guSel.clear();
+    const gus = [...new Set(ROWS.filter(r => !s || r.sido === s).map(r => r.sido + "|" + r.gu))].sort((a, b) => a.localeCompare(b, "ko"));
+    $("scGuList").innerHTML = gus.map(g => '<label><input type="checkbox" value="' + esc(g) + '">' + esc(s ? g.split("|")[1] : g.replace("|", " ")) + '</label>').join("");
+    guLabel();
+  }
+  function guLabel() {
+    const n = guSel.size;
+    $("scGuBtn").textContent = "시군구: " + (n === 0 ? "전체" : n === 1 ? [...guSel][0].split("|")[1] : n + "곳 선택") + " ▾";
   }
 
   function render() {
-    const from = $("scFrom").value, to = $("scTo").value, metric = $("scMetric").value, sido = $("scSido").value, gu = $("scGu").value;
+    const from = $("scFrom").value, to = $("scTo").value, metric = $("scMetric").value, sido = $("scSido").value;
+    const one = guSel.size === 1, gu = one ? [...guSel][0].split("|")[1] : "";   // 1곳이면 읍면동으로 나눔
     if (!from || !to || from > to) return;
     const months = monthsBetween(from, to);
     const val = l => metric === "hh" ? l.reduce((s, r) => s + r.hh, 0) : l.length;
     // 행 기준: 시군구 선택 시 읍면동, 아니면 시군구(시도 전체면 "시도 시군구")
-    const keyOf = r => gu ? r.dong : (sido ? r.gu : r.sido + " " + r.gu);
+    const keyOf = r => one ? r.dong : (sido ? r.gu : r.sido + " " + r.gu);
     cell = {}; rowTot = {}; colTot = {}; months.forEach(m => colTot[m] = []);
-    const src = ROWS.filter(r => (!sido || r.sido === sido) && (!gu || r.gu === gu) && r.ym >= from && r.ym <= to);
+    const src = ROWS.filter(r => (!sido || r.sido === sido) && (!guSel.size || guSel.has(r.sido + "|" + r.gu)) && r.ym >= from && r.ym <= to);
     src.forEach(r => { const k = keyOf(r); ((cell[k] ||= {})[r.ym] ||= []).push(r); (rowTot[k] ||= []).push(r); colTot[r.ym].push(r); });
     allList = src;
     const keys = Object.keys(rowTot);
@@ -1075,11 +1091,11 @@ function updateMarkerSelection(markerElement, isSelected) {
     const color = v => { if (!v) return ""; const t = Math.sqrt(v / max), a = [255, 243, 240], b = [200, 30, 40];
       return "background:rgb(" + a.map((x, i) => Math.round(x + (b[i] - x) * t)) + ");" + (t > .55 ? "color:#fff" : ""); };
     const years = []; months.forEach(m => { const y = m.slice(0, 4), l = years[years.length - 1]; if (l && l.y === y) l.n++; else years.push({ y, n: 1 }); });
-    const label = gu ? "읍면동" : "시군구";
+    const label = one ? "읍면동" : "시군구";
     let h = '<thead><tr><th class="nm" rowspan="2">' + label + '</th><th class="tot" rowspan="2">합계</th>' +
       years.map(y => '<th class="yr" colspan="' + y.n + '">' + y.y + '</th>').join("") + '</tr><tr>' +
       months.map(m => '<th class="ym' + (m === NOW ? " now" : "") + '">' + parseInt(m.slice(5)) + '월</th>').join("") + '</tr></thead><tbody>';
-    h += '<tr class="sum"><th class="nm" data-k="*" data-m="">' + esc(gu || sido || "전국") + ' 전체</th><th class="tot" data-k="*" data-m="">' + fmt(val(src)) + '</th>' +
+    h += '<tr class="sum"><th class="nm" data-k="*" data-m="">' + esc(guSel.size > 1 ? guSel.size + "개 시군구" : (gu || sido || "전국")) + ' 전체</th><th class="tot" data-k="*" data-m="">' + fmt(val(src)) + '</th>' +
       months.map(m => { const v = val(colTot[m]); return '<td class="c' + (m === NOW ? " now" : "") + '" data-k="*" data-m="' + m + '">' + (v ? fmt(v) : "") + '</td>'; }).join("") + '</tr>';
     keys.forEach(k => {
       h += '<tr><th class="nm" data-k="' + esc(k) + '" data-m="">' + esc(k) + '</th><th class="tot" data-k="' + esc(k) + '" data-m="">' + fmt(val(rowTot[k])) + '</th>' +
@@ -1119,7 +1135,13 @@ function updateMarkerSelection(markerElement, isSelected) {
   $("scClose").addEventListener("click", () => $("supCal").classList.remove("open"));
   document.addEventListener("keydown", e => { if (e.key === "Escape") $("supCal").classList.remove("open"); });
   $("scSido").addEventListener("change", () => { fillGu(); render(); });
-  ["scGu", "scMetric", "scFrom", "scTo", "scSort"].forEach(id => $(id).addEventListener("change", render));
+  ["scMetric", "scFrom", "scTo", "scSort"].forEach(id => $(id).addEventListener("change", render));
+  $("scGuBtn").addEventListener("click", e => { e.stopPropagation(); $("scGuPanel").classList.toggle("open"); });
+  $("scGuPanel").addEventListener("click", e => e.stopPropagation());
+  $("scGuList").addEventListener("change", e => { const c = e.target; if (c.checked) guSel.add(c.value); else guSel.delete(c.value); guLabel(); render(); });
+  $("scGuClr").addEventListener("click", () => { guSel.clear(); $("scGuList").querySelectorAll("input").forEach(c => c.checked = false); guLabel(); render(); });
+  $("scGuOk").addEventListener("click", () => $("scGuPanel").classList.remove("open"));
+  $("supCal").addEventListener("click", () => $("scGuPanel").classList.remove("open"));
   $("scTbl").addEventListener("click", e => { const t = e.target.closest("[data-k]"); if (t) showDetail(t.dataset.k, t.dataset.m); });
 })();
 </script>
