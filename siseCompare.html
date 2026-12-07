@@ -854,13 +854,14 @@ const marksPlugin = {
         ctx.save();
         ctx.font = `600 ${fs}px ${SK.font}`; g.nw = Math.max(...o.legend.map(l => ctx.measureText(l.name).width));
         ctx.font = `400 ${fs}px ${SK.font}`; g.uw = Math.max(...o.legend.map(l => ctx.measureText(l.unit).width));
+        const aw = Math.max(0, ...o.legend.map(l => (l.apt ? ctx.measureText(l.apt).width : 0))); g.aw = aw ? aw + g.gap : 0;   // 단지명 다음 입주연도·세대수 칸
         // 끌어 고른 구간이 있으면 줄 끝에 약식 증감 — ex = [매, 증감액, 증감률, 전, 증감액, 증감률], 칸마다 가장 긴 폭으로 맞춘다(renderDrag 가 l.ex 를 채움)
         g.cw = [0, 1, 2, 3, 4, 5].map(c => Math.max(0, ...o.legend.map(l => (l.ex && l.ex[c] ? ctx.measureText(l.ex[c].t).width : 0))));
         ctx.font = `700 ${fs}px ${SK.font}`; g.hdw = o.legendHd ? ctx.measureText(o.legendHd).width : 0;
         ctx.restore();
         g.exw = hasEx ? g.cw.reduce((t, w, c) => t + w + g.EXG[c], 0) : 0;
         g.wrap = wrap;   // 증감(매·전)을 단지명 다음 줄로 내린 배치
-        g.w = g.pad * 2 + g.sq + 4 + (wrap ? Math.max(g.nw + g.gap + g.uw, g.exw) : g.nw + g.gap + g.uw + (g.exw ? g.gap + g.exw : 0));
+        g.w = g.pad * 2 + g.sq + 4 + (wrap ? Math.max(g.aw + g.nw + g.gap + g.uw, g.exw) : g.aw + g.nw + g.gap + g.uw + (g.exw ? g.gap + g.exw : 0));
         g.w = Math.max(g.w, g.pad * 2 + g.hdw);
         g.hd = o.legendHd ? g.lh : 0;   // 기간 줄 높이(구간을 골랐을 때만)
         g.h = g.pad * 2 + g.lh * (n + (wrap ? o.legend.filter(l => l.ex).length : 0)) - 2 + g.hd;
@@ -973,8 +974,9 @@ const marksPlugin = {
           ctx.fillStyle = l.c; ctx.fillRect(x0 + g.pad, y - g.sq / 2, g.sq, g.sq);
           const xn = x0 + g.pad + g.sq + 4;
           ctx.fillStyle = SK.tick; ctx.font = `600 ${g.fs}px ${SK.font}`; ctx.fillText(l.name, xn, y);
-          ctx.font = `400 ${g.fs}px ${SK.font}`; ctx.fillText(l.unit, xn + g.nw + g.gap, y);
-          let ex = two ? xn : xn + g.nw + g.gap + g.uw + g.gap;
+          ctx.font = `400 ${g.fs}px ${SK.font}`; if (l.apt) ctx.fillText(l.apt, xn + g.nw + g.gap, y);
+          ctx.font = `400 ${g.fs}px ${SK.font}`; ctx.fillText(l.unit, xn + g.aw + g.nw + g.gap, y);
+          let ex = two ? xn : xn + g.aw + g.nw + g.gap + g.uw + g.gap;
           (l.ex || []).forEach((x, c) => {
             ex += g.EXG[c];
             ctx.fillStyle = x.s > 0 ? upC : x.s < 0 ? dnC : SK.tick;
@@ -1055,6 +1057,8 @@ const marksPlugin = {
 if (window.Chart) Chart.register(marksPlugin);
 // 범례의 평형 글 — 건수는 빼고 구조를 한 글자로(계단식→계, 복도식→복, 복합식→합; 2026-10-29 사용자)
 const legUnit = it => (it.ul || `${it.ar}㎡`).replace(/ · [\d,]+건$/, '').replace(/계단식/g, '계').replace(/복도식/g, '복').replace(/복합식/g, '합');
+// 범례 단지명 다음의 입주연도·세대수 약식 — '19y 245^' (단지 전체 세대수). 값이 없는 쪽은 뺀다
+const legApt = it => { const a = APT_BY_ID.get(String(it.cid)); return a ? [a.year ? `${String(a.year).slice(2, 4)}y` : '', a.units ? `${a.units}^` : ''].filter(Boolean).join(' ') : ''; };
 // 툴팁: 마우스에 가장 가까운 점의 달(일별 보기는 ±15일)에 있는 다른 단지 선의 점도 함께 보여 준다
 // (2026-10-29 사용자 "점에 마우스를 올리면 그 단지뿐 아니라 비교하는 단지 모두"). 개별 거래 점은 가까운 그 점만.
 if (window.Chart) Chart.Interaction.modes.sameMonth = (chart, e, options, useFinal) => {
@@ -1555,7 +1559,7 @@ function drawChart(p, el, ready, cfg) {
       plugins: {
         legend: { display: false },
         tooltip: { callbacks: { label: ctx => (ctx.dataset._tip ? ctx.dataset._tip(ctx.raw) : ''), title: () => '' } },
-        cmpMarks: { lines, bands, vols, yBase: yLo != null ? [y2 ? y2._realLo : yLo, yHi, y2 ? 0.72 : 1] : null, legend: ready.map(r => ({ c: COLORS[r.i], name: withSgg(r.it, r.it.name || ''), unit: legUnit(r.it) })) },
+        cmpMarks: { lines, bands, vols, yBase: yLo != null ? [y2 ? y2._realLo : yLo, yHi, y2 ? 0.72 : 1] : null, legend: ready.map(r => ({ c: COLORS[r.i], name: withSgg(r.it, r.it.name || ''), unit: legUnit(r.it), apt: legApt(r.it) })) },
       },
     },
   }));
@@ -1607,8 +1611,11 @@ function baseSummary(ready) {
     for (const [m] of P.S) if (P.J.has(m)) { const v = S.fJ(m) / S.fS(m) * 100; if (mx == null || v > mx.v) mx = { m, v }; }
     const pk = S.peak && S.peak.s != null ? S.peak : null, tr = S.trough && S.trough.s != null ? S.trough : null;
     return { c: COLORS[r.i], name: withSgg(r.it, itLabel(r.it)), curS, curJ, lastS: P.lastS, lastJ, gap: pair ? curS - curJ : null, ratio: pair ? curJ / curS * 100 : null, mx, pk, tr,
-      vs: tr && curS != null ? (curS / tr.s - 1) * 100 : null };
+      vs: tr && curS != null ? (curS / tr.s - 1) * 100 : null, apt: APT_BY_ID.get(String(r.it.cid)) };   // 단지 목록이 늦게 오면 refresh 가 다시 그린다
   });
+  // 입주연도·세대수(단지 전체 기준)
+  const yrs = m => m.apt && m.apt.year ? `${String(m.apt.year).slice(0, 4)}년` : '<span class="none">—</span>';
+  const hhs = m => m.apt && m.apt.units ? `${Number(m.apt.units).toLocaleString()}세대` : '<span class="none">—</span>';
   const cur = (v, m) => v != null ? `${eok(v)} <span class="none">(${ym(m)})</span>` : '<span class="none">거래 없음</span>';
   const gap = m => m.gap != null ? `${eok(m.gap)} <span class="none">· 전세가율</span> <b>${m.ratio.toFixed(0)}%</b>` : '<span class="none">—</span>';
   const mxs = m => m.mx ? `<b>${m.mx.v.toFixed(0)}%</b> <span class="none">(${ym(m.mx.m)})</span>` : '<span class="none">—</span>';
@@ -1621,12 +1628,12 @@ function baseSummary(ready) {
   if (SK.drag === 'cards') {
     return `<div class="cardgrid">${ms.map(m => `<div class="dc" style="--c:${m.c}"><div class="nm"><span class="chip" style="background:${m.c}"></span>${esc(m.name)}</div>
       ${m.vs != null ? `<div class="big ${cls(m.vs)}">${sgn(m.vs)}${Math.abs(m.vs).toFixed(0)}% <small>${diffEok(m.tr.s, m.curS)} · ${vsName(m.vs)}</small></div>` : '<div class="sub">전저점 비교 불가</div>'}
-      <dl>${m.pk ? `<dt>전고점</dt><dd>${pks(m)}</dd>` : ''}${m.tr ? `<dt>전저점</dt><dd>${trs(m)}</dd>` : ''}<dt>직전 매매</dt><dd>${cur(m.curS, m.lastS)}</dd><dt>직전 전세</dt><dd>${cur(m.curJ, m.lastJ)}</dd>
+      <dl><dt>입주연도</dt><dd>${yrs(m)}</dd><dt>세대수</dt><dd>${hhs(m)}</dd>${m.pk ? `<dt>전고점</dt><dd>${pks(m)}</dd>` : ''}${m.tr ? `<dt>전저점</dt><dd>${trs(m)}</dd>` : ''}<dt>직전 매매</dt><dd>${cur(m.curS, m.lastS)}</dd><dt>직전 전세</dt><dd>${cur(m.curJ, m.lastJ)}</dd>
         <dt>갭</dt><dd>${gap(m)}</dd><dt>최고 전세가율</dt><dd>${mxs(m)}</dd></dl></div>`).join('')}</div>`;
   }
   const row = (k, f) => `<tr><td class="k">${k}</td>${ms.map(m => `<td>${f(m)}</td>`).join('')}</tr>`;
   return `<table class="cmp"><thead><tr><th></th>${ms.map(m => `<th><span class="chip" style="display:inline-block;background:${m.c}"></span> ${esc(m.name)}</th>`).join('')}</tr></thead><tbody>`
-    + row('직전 매매', m => cur(m.curS, m.lastS)) + row('직전 전세', m => cur(m.curJ, m.lastJ)) + row('갭(투자금)', gap)
+    + row('입주연도', yrs) + row('세대수', hhs) + row('직전 매매', m => cur(m.curS, m.lastS)) +row('직전 전세', m => cur(m.curJ, m.lastJ)) + row('갭(투자금)', gap)
     + row('최고 전세가율', mxs) + row('전고점', pks) + row('전저점', trs) + row('전저대비', vss) + '</tbody></table>';
 }
 // ── 업무지구 대중교통 (2026-10-29 사용자 "강남 km 처럼 강남역과의 거리, 강남·시청·여의도 대중교통 시간") ──
