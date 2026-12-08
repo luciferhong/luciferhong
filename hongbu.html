@@ -41573,5 +41573,76 @@ body.cmp-open #map [data-apt-id],body.cmp-open #map [data-apt-id] *{-webkit-user
 </script>
 <script src="hongbu3d_tunnel.js?v=20261204i"></script>
 <script src="hongbu3d_addon.js?v=20261205a"></script>
+<script>
+// ── 한 손가락 줌 (2026-12-08): 지도를 두 번 두드리고 떼지 않은 채 아래로 끌면 확대, 위로 끌면 축소.
+// 끌지 않고 떼면 원래의 더블탭 확대 그대로. 지도를 다시 만들어도 되게 document 에서 받고 그때의 window.map 을 쓴다.
+(() => {
+  const TAP_MS = 250, GAP_MS = 300, NEAR = 40, SLOP = 8, STEP_PX = 100;   // STEP_PX = 줌 한 단계에 끄는 거리
+  const KEYS = ["draggable", "disableDoubleTapZoom", "disableDoubleClickZoom", "pinchZoom"];
+  let down = null, last = null, g = null, pending = null;
+  const restore = () => {
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    try { pending.map.setOptions(pending.opts); } catch (e) {}
+    pending = null;
+  };
+  const finish = (delay) => {
+    if (!g) return;
+    const { map, opts } = g;
+    g = null;
+    pending = { map, opts, timer: setTimeout(restore, delay) };
+  };
+  const onMapSurface = (el) => !!(el && el.closest && el.closest("#map") && !el.closest("button,input,select,textarea,a"));
+
+  document.addEventListener("touchstart", (e) => {
+    if (e.touches.length !== 1) { down = last = null; finish(0); return; }
+    const t = e.touches[0], now = Date.now();
+    if (!onMapSurface(e.target)) { down = last = null; return; }
+    down = { x: t.clientX, y: t.clientY, at: now };
+    if (!last || now - last.at > GAP_MS || Math.hypot(t.clientX - last.x, t.clientY - last.y) > NEAR) return;
+    last = null;
+    const map = window.map;
+    restore();
+    if (!map || !map.getOptions || map.getOptions("draggable") === false) return;   // 그리기 등으로 지도를 잠근 때는 손대지 않는다
+    const opts = {};
+    KEYS.forEach((k) => { const v = map.getOptions(k); opts[k] = k.startsWith("disable") ? !!v : v !== false; });
+    g = { map, opts, x: t.clientX, y: t.clientY, zooming: false, zoom: map.getZoom(), anchor: null };
+    map.setOptions({ draggable: false });   // 두 번째 누름부터 지도 이동을 잠근다
+  }, { capture: true, passive: true });
+
+  document.addEventListener("touchmove", (e) => {
+    if (!g || e.touches.length !== 1) return;
+    const t = e.touches[0], dy = t.clientY - g.y;
+    if (!g.zooming) {
+      if (Math.hypot(t.clientX - g.x, dy) < SLOP) return;
+      g.zooming = true;
+      g.map.setOptions({ disableDoubleTapZoom: true, disableDoubleClickZoom: true, pinchZoom: false });
+      try {   // 두드린 자리를 고정점으로
+        const r = document.getElementById("map").getBoundingClientRect();
+        g.anchor = g.map.getProjection().fromOffsetToCoord(new naver.maps.Point(g.x - r.left, g.y - r.top));
+      } catch (err) {}
+    }
+    if (e.cancelable) e.preventDefault();
+    // 벡터 지도는 소수점 줌으로 손가락을 따라 이어지게, 이미지 타일(백지도)은 정수 단계로
+    const raw = g.zoom + dy / STEP_PX;
+    const fine = !!g.map.getOptions("gl");
+    const want = Math.max(g.map.getMinZoom(), Math.min(g.map.getMaxZoom(), fine ? Math.round(raw * 100) / 100 : Math.round(raw)));
+    const delta = want - g.map.getZoom();
+    if (Math.abs(delta) < 0.02) return;
+    if (g.anchor && g.map.zoomBy) g.map.zoomBy(delta, g.anchor, false);
+    else g.map.setZoom(want, false);
+  }, { capture: true, passive: false });
+
+  document.addEventListener("touchend", (e) => {
+    if (g) { finish(g.zooming ? 400 : 50); down = last = null; return; }
+    const t = e.changedTouches[0];
+    last = down && Date.now() - down.at <= TAP_MS && Math.hypot(t.clientX - down.x, t.clientY - down.y) < SLOP
+      ? { x: t.clientX, y: t.clientY, at: Date.now() } : null;
+    down = null;
+  }, { capture: true, passive: true });
+
+  document.addEventListener("touchcancel", () => { finish(0); down = last = null; }, { capture: true, passive: true });
+})();
+</script>
 </body>
 </html>
