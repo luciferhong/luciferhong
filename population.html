@@ -920,6 +920,16 @@
           <span class="filter-label">인구</span>
           <input type="checkbox" id="showPphCheckbox" class="label-checkbox" checked />
           <span class="filter-label">세대당</span>
+          <input type="checkbox" id="showForeignCheckbox" class="label-checkbox" checked />
+          <span class="filter-label">외국인</span>
+        </span>
+        <span class="filter-group">
+          <span class="filter-label">색상 기준</span>
+          <select id="colorBySelect" class="filter-select">
+            <option value="pop">인구수</option>
+            <option value="foreign">외국인 비율 (행정동)</option>
+          </select>
+          <span id="colorByNote" class="hint" style="margin-left:6px;">※ 외국인 정보는 행정동에서만 볼 수 있습니다</span>
         </span>
         <span class="label-control-group">
           <span class="filter-label">라벨 크기</span>
@@ -1112,6 +1122,10 @@
       hideBaseMap: false,
       showPopulation: true,
       showPph: true,
+      showForeign: true,
+      colorBy: "pop",     // "pop" | "foreign"(행정동 모드에서만 적용)
+      foreign: null,      // adm_foreign_stats.json 의 items (코드 -> [합계, 한국국적미취득, 근로자, 결혼이민, 유학생, 동포, 기타, 귀화, 자녀])
+      foreignInfo: null,
       hovered: null,
       selected: null,
       sggNameByCode: null,
@@ -2670,6 +2684,91 @@
       });
     }
 
+    // ===== 외국인주민(행정안전부 지방자치단체 외국인주민현황, 행정동) =====
+    const FOREIGN_LABELS = ["외국인주민 합계", "한국국적 미취득", "외국인근로자", "결혼이민자", "유학생", "외국국적동포", "기타외국인", "한국국적 취득", "외국인주민 자녀"];
+
+    async function loadForeignOnce() {
+      if (state.foreign) return state.foreign;
+      try {
+        const obj = await fetchJson("./adm_foreign_stats.json");
+        const year = (obj.years || []).slice(-1)[0];
+        const out = {};
+        for (const [code, byYear] of Object.entries(obj.items || {})) {
+          if (byYear[year]) out[code] = byYear[year];
+        }
+        state.foreign = out;
+        state.foreignInfo = { year, source: obj.source || "" };
+      } catch (_) {
+        state.foreign = null; // 파일이 없으면 외국인 기능은 조용히 꺼진다
+      }
+      return state.foreign;
+    }
+
+    // 국적별은 시군구 단위까지만 있다(법무부 등록외국인, 연말 기준)
+    async function loadNatOnce() {
+      if (state.nat !== undefined && state.nat !== null) return state.nat;
+      try {
+        const obj = await fetchJson("./sgg_nat_stats.json");
+        state.nat = obj;
+      } catch (_) {
+        state.nat = false;
+      }
+      return state.nat;
+    }
+
+    function buildNatHtml(sggCode, scopeName) {
+      const n = state.nat && state.nat.items ? state.nat.items[sggCode] : null;
+      if (!n) return "";
+      const total = n[0];
+      const top = n[1].slice(0, 6).map(([nm, v]) => nm + ' ' + formatNumber(v) + ' (' + (v / total * 100).toFixed(0) + '%)');
+      return '<div class="info-line" style="margin-top:4px;"><b>' + escapeHtml(scopeName) + ' 국적별 등록외국인</b> (총 ' + formatNumber(total) + '명)</div>'
+        + '<div class="info-line" style="font-size:12px;color:#555;">' + top.join(' · ') + '</div>'
+        + '<div class="info-line" style="font-size:11px;color:#888;">법무부 ' + escapeHtml(state.nat.year) + '년 말 기준 · 시군구 단위까지만 제공</div>';
+    }
+
+    function getForeignArr(row) {
+      if (row && row.foreignArr) return row.foreignArr;
+      if (state.mode !== MODE.ADM || !state.foreign || !row) return null;
+      return state.foreign[row.code] || null;
+    }
+
+    // 비율 = 외국인 / (주민등록인구 + 외국인) × 100
+    function calcForeignRatio(pop, n) {
+      const p = Number(pop), f = Number(n);
+      if (!Number.isFinite(p) || !Number.isFinite(f)) return NaN;
+      const d = p + f;
+      return d > 0 ? (f / d) * 100 : NaN;
+    }
+
+    function effectiveColorBy() {
+      return state.colorBy === "foreign" && state.mode === MODE.ADM && state.foreign ? "foreign" : "pop";
+    }
+
+    // 색칠·구간 계산에 쓰는 값
+    function getMetricValue(row) {
+      if (effectiveColorBy() === "foreign") {
+        const f = getForeignArr(row);
+        return f ? calcForeignRatio(row.totalPopulation, f[0]) : NaN;
+      }
+      return row.totalPopulation;
+    }
+
+    function syncColorByControl() {
+      const sel = document.getElementById("colorBySelect");
+      if (!sel) return;
+      // 법정동 모드에서는 색상 기준 선택 자체를 막는다(외국인 자료가 행정동 기준)
+      const isAdm = state.mode === MODE.ADM;
+      const opt = sel.querySelector('option[value="foreign"]');
+      if (opt) opt.disabled = !state.foreign;
+      sel.disabled = !isAdm;
+      const note = document.getElementById("colorByNote");
+      if (note) note.style.display = isAdm ? "none" : "";
+      sel.title = isAdm ? "" : "색상 기준은 행정동 모드에서만 바꿀 수 있습니다";
+      sel.value = isAdm ? state.colorBy : "pop";
+      const fcb = document.getElementById("showForeignCheckbox");
+      if (fcb) fcb.disabled = state.mode !== MODE.ADM || !state.foreign || !state.alwaysShowLabels;
+    }
+
     function calcPercentileBreaks(values, bins) {
       if (!values.length) return [];
       const sorted = [...values].sort((a, b) => a - b);
@@ -2701,11 +2800,33 @@
       }
 
       const pph = data.personsPerHousehold;
+      let foreignHtml = "";
+      const fa = data.foreignArr;
+      if (Array.isArray(fa)) {
+        const ratio = calcForeignRatio(data.totalPopulation, fa[0]);
+        foreignHtml += '<div class="info-line"><b>외국인주민: ' + formatNumber(fa[0]) + '명'
+          + (Number.isFinite(ratio) ? ' (' + ratio.toFixed(1) + '%)' : '') + '</b></div>';
+        const parts = [];
+        for (let i = 2; i < FOREIGN_LABELS.length; i++) {
+          if (fa[i] > 0) parts.push(FOREIGN_LABELS[i] + ' ' + formatNumber(fa[i]));
+        }
+        if (parts.length) foreignHtml += '<div class="info-line" style="font-size:12px;color:#555;">' + parts.join(' · ') + '</div>';
+        const yr = state.foreignInfo && state.foreignInfo.year;
+        foreignHtml += '<div class="info-line" style="font-size:11px;color:#888;">외국인 ' + (yr ? yr + '.11.1 기준 · ' : '')
+          + '비율 = 외국인 ÷ (주민등록인구+외국인)</div>';
+      }
+      let natHtml = "";
+      // 국적별은 시군구 단위 클릭일 때만 표시(동 단위에는 국적 자료가 없다)
+      if (data.sggCode && data.sggCode === data.code) {
+        natHtml = buildNatHtml(data.sggCode, data.name);
+      }
       el.innerHTML = ""
         + '<div class="info-title">' + escapeHtml(data.name) + '</div>'
         + '<div class="info-line">코드: ' + escapeHtml(data.code || "-") + '</div>'
         + '<div class="info-line">총인구수: ' + formatNumber(data.totalPopulation) + '명</div>'
-        + '<div class="info-line">세대당 인구: ' + (Number.isFinite(Number(pph)) ? Number(pph).toFixed(2) : "-") + '</div>';
+        + '<div class="info-line">세대당 인구: ' + (Number.isFinite(Number(pph)) ? Number(pph).toFixed(2) : "-") + '</div>'
+        + foreignHtml
+        + natHtml;
     }
 
     function escapeHtml(str) {
@@ -2721,7 +2842,8 @@
       const el = document.getElementById("legend");
       if (!el) return;
 
-      let html = '<div class="legend-title">백분위 구간 (현재 범위 기준)</div>';
+      const isRatio = effectiveColorBy() === "foreign";
+      let html = '<div class="legend-title">' + (isRatio ? '외국인 비율 백분위 구간 (현재 범위 기준)' : '백분위 구간 (현재 범위 기준)') + '</div>';
       if (!breaks.length) {
         html += '<div class="legend-row">데이터 없음</div>';
         el.innerHTML = html;
@@ -2736,10 +2858,13 @@
         const color = COLOR_SCALE[i];
         const p0 = Math.round((i * 100) / bins);
         const p1 = Math.round(((i + 1) * 100) / bins);
+        const range = isRatio
+          ? (i === 0 ? '~' : prev.toFixed(1) + '% ~ ') + max.toFixed(1) + '%'
+          : formatNumber(min) + ' - ' + formatNumber(max);
         html += ''
           + '<div class="legend-row">'
           + '  <span class="legend-swatch" style="background:' + color + '"></span>'
-          + '  <span>' + p0 + '%~' + p1 + '% (' + formatNumber(min) + ' - ' + formatNumber(max) + ')</span>'
+          + '  <span>' + p0 + '%~' + p1 + '% (' + range + ')</span>'
           + '</div>';
         prev = max;
       }
@@ -2890,12 +3015,19 @@
       const padY = Math.round(4 * finalScale);
       const padX = Math.round(7 * finalScale);
       const radius = Math.round(8 * finalScale);
+      const fa = state.showForeign ? getForeignArr(row) : null;
+      let foreignLine = "";
+      if (fa) {
+        const r = calcForeignRatio(row.totalPopulation, fa[0]);
+        foreignLine = `  <div style="font-size:${linePx}px; color:#a83f28;">외국인 ${formatNumber(fa[0])}${Number.isFinite(r) ? " (" + r.toFixed(1) + "%)" : ""}</div>`;
+      }
 
       return ""
         + `<div style="pointer-events:none; transform:translate(-50%,-50%); padding:${padY}px ${padX}px; border-radius:${radius}px; background:linear-gradient(180deg, rgba(255,255,255,0.96), rgba(245,248,255,0.94)); border:1px solid rgba(17,17,17,0.22); box-shadow:0 2px 5px rgba(0,0,0,0.2); text-align:center; line-height:1.22; white-space:nowrap;">`
         + `  <div style="font-size:${titlePx}px; font-weight:700; color:#0f203e;">${escapeHtml(row.name || "-")}</div>`
         + (state.showPopulation ? `  <div style="font-size:${linePx}px; color:#173b72;">인구 ${formatNumber(row.totalPopulation)}</div>` : "")
         + (state.showPph ? `  <div style="font-size:${linePx}px; color:#355885;">세대당 ${pphText}</div>` : "")
+        + foreignLine
         + "</div>";
     }
 
@@ -2924,7 +3056,7 @@
         // 스케일 변경 시만 아이콘 갱신
         const nextScale = state.labelScale || 1;
         const nextUserScale = state.userLabelScale;
-        const nextLines = (state.showPopulation ? "p" : "") + (state.showPph ? "h" : "");
+        const nextLines = (state.showPopulation ? "p" : "") + (state.showPph ? "h" : "") + (state.showForeign && getForeignArr(row) ? "f" : "");
         if (marker.__labelScale !== nextScale || marker.__userLabelScale !== nextUserScale || marker.__labelLines !== nextLines) {
           marker.setIcon({
             content: buildLabelHtml(row, nextScale),
@@ -3149,8 +3281,13 @@
         if (activeSidoCodes && !activeSidoCodes.has(r.sidoCode)) continue;
         const c = r.sigunguCode;
         if (!c) continue;
-        const prev = sggPopMap.get(c) || { total: 0, households: 0, sidoCode: r.sidoCode };
+        const prev = sggPopMap.get(c) || { total: 0, households: 0, sidoCode: r.sidoCode, fa: null };
         if (Number.isFinite(r.totalPopulation)) prev.total += r.totalPopulation;
+        const rf = getForeignArr(r);
+        if (rf) {
+          if (!prev.fa) prev.fa = new Array(rf.length).fill(0);
+          for (let k = 0; k < rf.length; k++) prev.fa[k] += rf[k];
+        }
         prev.households += getHouseholdsFromRow(r);
         if (!prev.sidoCode && r.sidoCode) prev.sidoCode = r.sidoCode;
         sggPopMap.set(c, prev);
@@ -3206,7 +3343,10 @@
         return;
       }
 
-      const allTotals = Array.from(sggPopMap.values()).map((v) => v.total).filter(Number.isFinite);
+      const aggMetric = (v) => (effectiveColorBy() === "foreign"
+        ? (v.fa ? calcForeignRatio(v.total, v.fa[0]) : NaN)
+        : v.total);
+      const allTotals = Array.from(sggPopMap.values()).map(aggMetric).filter(Number.isFinite);
       const breaks = calcPercentileBreaks(allTotals, 5);
       renderLegend(breaks);
 
@@ -3218,7 +3358,7 @@
         if (!pathSets || pathSets.length === 0) continue;
 
         const name = nameMap[sggCode] || sggCode;
-        const fillColor = getFillColorByPercentile(agg.total, breaks);
+        const fillColor = getFillColorByPercentile(aggMetric(agg), breaks);
         const personsPerHousehold = agg.households > 0 ? agg.total / agg.households : null;
 
         const fakeRow = {
@@ -3229,6 +3369,7 @@
           sidoName: SIDO_NAME_BY_CODE[agg.sidoCode || ""] || agg.sidoCode || "-",
           sigunguName: name,
           totalPopulation: agg.total,
+          foreignArr: agg.fa,
           popItem: {
             totalHouseholds: agg.households,
             personsPerHousehold
@@ -3278,7 +3419,9 @@
               name: fakeRow.name,
               code: fakeRow.code,
               totalPopulation: fakeRow.totalPopulation,
-              personsPerHousehold
+              personsPerHousehold,
+              foreignArr: fakeRow.foreignArr,
+              sggCode: fakeRow.code
             });
           });
 
@@ -3306,6 +3449,9 @@
 
       try {
         await loadSggNameMapOnce();
+        await loadForeignOnce();
+        await loadNatOnce();
+        syncColorByControl();
         const data = await loadModeData(mode);
         clearOverlays();
 
@@ -3340,7 +3486,7 @@
         }
 
         const values = featureRows
-          .map((r) => r.totalPopulation)
+          .map((r) => getMetricValue(r))
           .filter((v) => Number.isFinite(v));
 
         const breaks = calcPercentileBreaks(values, 5);
@@ -3364,7 +3510,7 @@
             }
           }
 
-          const fillColor = getFillColorByPercentile(row.totalPopulation, breaks);
+          const fillColor = getFillColorByPercentile(getMetricValue(row), breaks);
           for (const path of pathSets) {
             if (!path.length) continue;
 
@@ -3445,7 +3591,9 @@
                 name: selected.name,
                 code: selected.code,
                 totalPopulation: selected.totalPopulation,
-                personsPerHousehold: selected.popItem?.personsPerHousehold
+                personsPerHousehold: selected.popItem?.personsPerHousehold,
+                foreignArr: getForeignArr(selected),
+                sggCode: selected.sigunguCode
               });
             });
 
@@ -3487,6 +3635,8 @@
         const cb = document.getElementById(id);
         if (cb) cb.disabled = !on;
       });
+      const fcb = document.getElementById("showForeignCheckbox");
+      if (fcb) fcb.disabled = !on || state.mode !== MODE.ADM || !state.foreign;
       const group = document.getElementById("labelLinesGroup");
       if (group) group.style.opacity = on ? "" : "0.45";
     }
@@ -3518,6 +3668,7 @@
       const shouldMove = !!opts.moveMap;
       if (state.mode === mode && state.overlays.length > 0) return;
       state.mode = mode;
+      if (mode !== MODE.ADM) state.colorBy = "pop"; // 법정동으로 돌아가면 색상 기준도 인구수로
       setModeButtons(mode);
       await drawMode(mode, { moveMap: shouldMove });
     }
@@ -3736,7 +3887,18 @@
 
       // 라벨의 인구·세대당 줄 표시 여부 — 동이름 항상 표시가 켜졌을 때만 활성
       syncLabelLineControls();
-      [["showPopulationCheckbox", "showPopulation"], ["showPphCheckbox", "showPph"]].forEach(([id, key]) => {
+      const colorBySelect = document.getElementById("colorBySelect");
+      if (colorBySelect) {
+        colorBySelect.addEventListener("change", (e) => {
+          state.colorBy = e.target.value === "foreign" ? "foreign" : "pop";
+          if (state.colorBy === "foreign" && state.mode !== MODE.ADM) {
+            switchMode(MODE.ADM); // 외국인 자료는 행정동 기준
+          } else {
+            drawMode(state.mode, { moveMap: false });
+          }
+        });
+      }
+      [["showPopulationCheckbox", "showPopulation"], ["showPphCheckbox", "showPph"], ["showForeignCheckbox", "showForeign"]].forEach(([id, key]) => {
         const cb = document.getElementById(id);
         if (!cb) return;
         cb.addEventListener("change", (e) => {
