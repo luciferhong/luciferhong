@@ -14295,6 +14295,10 @@ const originalBase64 = event.target.result;
         const expChecks = {}; // lineId -> 급행 checkbox (자료 있는 노선만)
         let stationMarkers = [];
         let showStations = true;
+        // 승하차 인원(2026-12-10 사용자): 역 마커 아래에 평일 출근시간 승·하차, 올리면 평일·주말·노선별 상세. 기본 꺼짐.
+        // 자료 만드는 법 _tools/_build_metro_ridership.py
+        let showRide = false, mrData = null, mrLoading = null, mrZoomMap = null;
+        const MR_MIN_ZOOM = 13;   // 더 멀리서는 숫자끼리 겹쳐 읽을 수 없어 숨긴다
         // 급행 정차역 강조 — **노선별**로 켠다 (2026-09-22 사용자 요청: "공통으로 만들지 말고 노선별로 우측정렬 체크박스".
         // 사실상 1호선·9호선만 의미가 있다는 판단). 값은 노선 id 집합.
         const expressOn = new Set();
@@ -14303,6 +14307,7 @@ const originalBase64 = event.target.result;
         const saved = (() => { try { return JSON.parse(localStorage.getItem(LS_KEY) || "null"); } catch (e) { return null; } })();
         const selected = new Set(Array.isArray(saved?.lines) ? saved.lines : []);
         if (saved && typeof saved.stations === "boolean") showStations = saved.stations;
+        if (saved && typeof saved.ride === "boolean") showRide = saved.ride;
         // 기본값은 **9호선만 켬**(2026-09-22 사용자 지정, 전체해제 → 1·9호선 → 9호선으로 두 번 변경).
         // ⚠ 기본값을 바꿔도 저장된 값이 남아 있으면 그대로 복원된다(사용자 보고 "기본값은 전체해제인데 왜 체크되어 있지").
         //   그래서 `expressV` 판수를 둔다 — 기본값을 바꿀 때 이 숫자를 올리면 저장값을 무시하고 **한 번만** 새 기본값으로 되돌린다.
@@ -14312,7 +14317,7 @@ const originalBase64 = event.target.result;
         else EXPRESS_DEFAULT.forEach((x) => expressOn.add(x));
 
 
-        function save() { try { localStorage.setItem(LS_KEY, JSON.stringify({ lines: [...selected], stations: showStations, express: [...expressOn], expressV: EXPRESS_V })); } catch (e) {} }
+        function save() { try { localStorage.setItem(LS_KEY, JSON.stringify({ lines: [...selected], stations: showStations, ride: showRide, express: [...expressOn], expressV: EXPRESS_V })); } catch (e) {} }
         const hasExpress = (line) => Array.isArray(line.express) && line.express.length > 0;
         function lineIdOf(line) { return line.line || line.node?.[0]?.station?.[0]?.line || "노선"; }
         async function load() {
@@ -14503,7 +14508,26 @@ const originalBase64 = event.target.result;
           }, true);
         })();
 
+        function mrLoad() {
+          if (!mrLoading) mrLoading = fetch("metroRidership.json?v=1").then((r) => r.json()).then((q) => { mrData = q.s || {}; redraw(); }).catch(() => { mrLoading = null; });
+        }
+        function mrZoomCss() {
+          let st = document.getElementById("metroRideZoomCss");
+          if (!window.map || window.map.getZoom() >= MR_MIN_ZOOM) { if (st) st.remove(); return; }
+          if (!st) { st = document.createElement("style"); st.id = "metroRideZoomCss"; document.head.appendChild(st); }
+          st.textContent = "#map .mr-box{display:none !important}";
+        }
+        // 역 행 = [위도, 경도, 평일 승차, 주말 승차, 평일 하차, 주말 하차, 평일 환산 여부, 빠진 노선, 개찰구를 같이 쓰는 노선, 노선별[이름, 평일·주말 승차, 평일·주말 하차, 환산 여부]]. 주말 -1 = 자료 없음
+        // 같은 이름 역이 여러 곳이라 좌표가 가장 가까운 행(700m 안)을 고른다
+        function mrRow(name, lat, lng) {
+          let best = null, bd = 700;
+          ((mrData && mrData[name]) || []).forEach((a) => { const d = Math.hypot((a[0] - lat) * 111000, (a[1] - lng) * 88000); if (d < bd) { bd = d; best = a; } });
+          return best;
+        }
         function redraw() {
+          if (showRide && !mrData) mrLoad();
+          if (window.map && mrZoomMap !== window.map) { mrZoomMap = window.map; naver.maps.Event.addListener(window.map, "zoom_changed", mrZoomCss); }
+          mrZoomCss();
           if (!data || !window.map) return;
           __hoverLine = null;   // 다시 그리면 강조 상태를 초기화(폴리라인 설정이 기본값으로 돌아간다)
           stationMarkers.forEach((m) => m.setMap(null));
@@ -14592,12 +14616,15 @@ const originalBase64 = event.target.result;
                 return `<div style="position:relative;display:inline-flex;align-items:center">${block}${mkBadge(c, lineName, true)}</div>`;
               })
               .join("");
-            if (!blocks) return;   // 역명 표기 OFF + 종점 아님 → 마커 없음
+            const rd = showRide ? mrRow(name, e.lat, e.lng) : null;
+            // 역 이름 아래에 흐름 밖으로 붙여 이름표 위치는 그대로 둔다
+            const rideBox = rd ? `<div class="mr-box" data-mrn="${name}" data-mtla="${e.lat}" data-mtlo="${e.lng}" style="position:absolute;top:100%;left:50%;transform:translateX(-50%);margin-top:2px;background:#fff;border:2px solid #64748b;border-radius:6px;padding:0 6px;font-size:12px;line-height:18px;font-weight:800;color:#0f172a;white-space:nowrap;box-shadow:1px 1px 3px rgba(0,0,0,.25);pointer-events:auto;cursor:default"><span style="color:#2563eb">승</span> ${rd[2].toLocaleString()} <span style="color:#dc2626;margin-left:6px">하</span> ${rd[4].toLocaleString()}</div>` : "";
+            if (!blocks && !rideBox) return;   // 역명 표기 OFF + 종점 아님 + 승하차 없음 → 마커 없음
             const __pp = [...(e.pts ? e.pts.values() : [[e.lat, e.lng]])];
             const mLat = __pp.reduce((s, q) => s + q[0], 0) / __pp.length, mLng = __pp.reduce((s, q) => s + q[1], 0) / __pp.length;
             const __mk = new naver.maps.Marker({
               position: new naver.maps.LatLng(mLat, mLng), map: window.map, clickable: false, zIndex: 4,
-              icon: { content: `<div data-mtn="${name}" data-mtl="${e.lines.join(", ")}" data-mtc="${e.colors.join(",")}" data-mtla="${e.lat}" data-mtlo="${e.lng}" style="transform:translate(-50%,-50%);display:inline-flex;flex-direction:column;align-items:center;gap:1px;pointer-events:auto">${blocks}</div>`, anchor: new naver.maps.Point(0, 0) },
+              icon: { content: `<div data-mtn="${name}" data-mtl="${e.lines.join(", ")}" data-mtc="${e.colors.join(",")}" data-mtla="${e.lat}" data-mtlo="${e.lng}" style="transform:translate(-50%,-50%);display:inline-flex;flex-direction:column;align-items:center;gap:1px;pointer-events:${rideBox ? "none" : "auto"}">${blocks}${rideBox}</div>`, anchor: new naver.maps.Point(0, 0) },
             });
             // 노선 하나만 눌러 보는 강조 상태에서는 그 노선 자기 역 좌표로 옮기기 위해 노선별 좌표와 평균 좌표를 달아 둔다
             __mk.__pts = e.pts ? new Map(e.pts) : null; __mk.__mean = [mLat, mLng];
@@ -14630,14 +14657,39 @@ const originalBase64 = event.target.result;
           mtTip.style.left = x + "px"; mtTip.style.top = y + "px";
         }
         function mtHide() { mtCur = null; if (mtTip) mtTip.style.display = "none"; }
+        function mtEnsureTip() {
+          if (mtTip) return;
+          mtTip = document.createElement("div");
+          mtTip.style.cssText = "position:fixed;z-index:10070;width:404px;background:#fff;border-radius:12px;overflow:hidden;font:12px/1.4 'Malgun Gothic',sans-serif;color:#111;box-shadow:0 6px 22px rgba(15,23,42,.28),0 0 0 1px rgba(15,23,42,.08);pointer-events:none;display:none";
+          document.body.appendChild(mtTip);
+        }
+        // 마커 아래 승하차 숫자에 올리면: 평일·주말 + 환승역은 노선별
+        function mrShow(el) {
+          mtCur = el;
+          const name = el.getAttribute("data-mrn"), rd = mrRow(name, Number(el.getAttribute("data-mtla")), Number(el.getAttribute("data-mtlo")));
+          if (!rd) return;
+          mtEnsureTip();
+          const num = (v) => "<b style=\"font-size:14px;color:#0f172a\">" + v.toLocaleString() + "</b>명";
+          const rideRow = (label, color, wd, we) => "<div style=\"display:flex;justify-content:center;align-items:baseline;gap:10px;margin-top:4px;white-space:nowrap\"><span style=\"font-weight:800;color:" + color + "\">" + label + "</span>"
+            + "<span>평일 " + num(wd) + "</span><span style=\"color:#cbd5e1\">/</span><span>주말 " + (we < 0 ? "<span style=\"color:#94a3b8\">자료 없음</span>" : num(we)) + "</span></div>";
+          const per = rd[9] || [];   // 환승역 노선별
+          const pair = (wd, we) => "<b style=\"color:#0f172a\">" + wd.toLocaleString() + "</b><span style=\"color:#94a3b8\"> / " + (we < 0 ? "-" : we.toLocaleString()) + "</span>";
+          const tc = "padding:3px 6px;border-top:1px solid #f1f5f9;white-space:nowrap;vertical-align:middle";
+          const perTb = per.length ? "<table style=\"width:100%;border-collapse:collapse;margin-top:7px;font-size:12px\"><tr style=\"font-size:10.5px;color:#94a3b8\"><td>노선</td><td>승차 평일 / 주말</td><td>하차 평일 / 주말</td></tr>"
+            + per.map((p) => "<tr><td style=\"" + tc + ";font-weight:700\">" + p[0].split("·").join("<br>") + (p[5] ? "*" : "") + "</td><td style=\"" + tc + "\">" + pair(p[1], p[2]) + "</td><td style=\"" + tc + "\">" + pair(p[3], p[4]) + "</td></tr>").join("") + "</table>" : "";
+          const notes = [per.some((p) => p[5]) ? "* 평일은 월 합계로 추정" : rd[6] && !per.length ? "평일은 월 합계로 추정" : "", rd[8] ? rd[8] + "은 다른 노선 개찰구에 합산" : "", rd[7] ? rd[7] + " 승객 제외" : "", per.length ? "찍은 개찰구 기준(환승객 제외)" : ""].filter(Boolean).join(" · ");
+          const ride = "<div style=\"padding:8px 14px 9px;text-align:center;color:#475569\"><div style=\"font-weight:800;color:#0f172a\">출근시간 06~09시 · 하루 평균</div>"
+            + (rideRow("승차", "#2563eb", rd[2], rd[3]) + rideRow("하차", "#dc2626", rd[4], rd[5]))
+            + perTb
+            + (notes ? "<div style=\"margin-top:4px;font-size:10.5px;color:#94a3b8\">" + notes + "</div>" : "") + "</div>";
+          mtTip.innerHTML = "<div style=\"padding:9px 14px 6px;background:#f8fafc;border-bottom:1px solid #eef1f5;text-align:center;font-size:15px;font-weight:800;color:#0f172a\">" + name + (name.endsWith("역") ? "" : "역") + "</div>" + ride;
+          mtTip.style.width = "330px"; mtTip.style.display = "block";
+          mtPos();
+        }
         async function mtShow(el) {
           mtCur = el;
           if (!mtData) {
-            if (!mtLoading) mtLoading = Promise.all([
-              fetch("metroTime.json?v=6").then((r) => r.json()).catch(() => ({ s: {}, dest: [] })),
-              // 출근시간(06~09시) 승하차 인원. 만드는 법 _tools/_build_metro_ridership.py
-              fetch("metroRidership.json?v=1").then((r) => r.json()).catch(() => ({ s: {} })),
-            ]).then(([t, q]) => { t.ride = q.s || {}; return t; });
+            if (!mtLoading) mtLoading = fetch("metroTime.json?v=6").then((r) => r.json()).catch(() => ({ s: {}, dest: [] }));
             mtData = await mtLoading;
             if (mtCur !== el) return;
           }
@@ -14645,11 +14697,7 @@ const originalBase64 = event.target.result;
           if (!arr || !arr.length) return;
           const la = Number(el.getAttribute("data-mtla")), lo = Number(el.getAttribute("data-mtlo"));
           const r = arr.map((a) => [Math.hypot((a[0] - la) * 111000, (a[1] - lo) * 88000), a]).sort((p, q) => p[0] - q[0])[0][1];
-          if (!mtTip) {
-            mtTip = document.createElement("div");
-            mtTip.style.cssText = "position:fixed;z-index:10070;width:404px;background:#fff;border-radius:12px;overflow:hidden;font:12px/1.4 'Malgun Gothic',sans-serif;color:#111;box-shadow:0 6px 22px rgba(15,23,42,.28),0 0 0 1px rgba(15,23,42,.08);pointer-events:none;display:none";
-            document.body.appendChild(mtTip);
-          }
+          mtEnsureTip();
           // 디자인(2026-11-11 사용자 "너무 밋밋"): 머리띠(역 이름 + 노선 배지) · 목적지별 큰 숫자 + 길이 막대 · 바닥 안내.
           // 시간 색: 30분 이하 초록 · 60분 이하 주황 · 그 이상 빨강. 막대 길이는 90분을 가득 찬 것으로.
           const lines = (el.getAttribute("data-mtl") || "").split(", "), cols = (el.getAttribute("data-mtc") || "").split(",");
@@ -14683,25 +14731,9 @@ const originalBase64 = event.target.result;
               + (b ? "<td style=\"" + tdN + "border-left:1px solid #eef1f5\">" + b[0] + "</td><td style=\"" + tdC + "\">" + b[1] + "</td>" : "<td style=\"border-left:1px solid #eef1f5\"></td><td></td>") + "</tr>";
           }
           rows = tb + "</table>";
-          // 출근시간 승하차(2026-12-10 사용자): 역 행 = [위도, 경도, 평일 승차, 주말 승차, 평일 하차, 주말 하차, 평일 환산 여부, 빠진 노선, 개찰구를 같이 쓰는 노선, 노선별[이름, 평일·주말 승차, 평일·주말 하차, 환산 여부]]. 주말 -1 = 자료 없음
-          const rd = (mtData.ride[name] || []).find((a) => Math.abs(a[0] - r[0]) < 0.0005 && Math.abs(a[1] - r[1]) < 0.0005);
-          const num = (v) => "<b style=\"font-size:14px;color:#0f172a\">" + v.toLocaleString() + "</b>명";
-          const rideRow = (label, color, wd, we) => "<div style=\"display:flex;justify-content:center;align-items:baseline;gap:10px;margin-top:4px;white-space:nowrap\"><span style=\"font-weight:800;color:" + color + "\">" + label + "</span>"
-            + "<span>평일 " + num(wd) + "</span><span style=\"color:#cbd5e1\">/</span><span>주말 " + (we < 0 ? "<span style=\"color:#94a3b8\">자료 없음</span>" : num(we)) + "</span></div>";
-          const per = (rd && rd[9]) || [];   // 환승역 노선별
-          const pair = (wd, we) => "<b style=\"color:#0f172a\">" + wd.toLocaleString() + "</b><span style=\"color:#94a3b8\"> / " + (we < 0 ? "-" : we.toLocaleString()) + "</span>";
-          const tc = "padding:3px 6px;border-top:1px solid #f1f5f9;white-space:nowrap;vertical-align:middle";
-          const perTb = per.length ? "<table style=\"width:100%;border-collapse:collapse;margin-top:7px;font-size:12px\"><tr style=\"font-size:10.5px;color:#94a3b8\"><td>노선</td><td>승차 평일 / 주말</td><td>하차 평일 / 주말</td></tr>"
-            + per.map((p) => "<tr><td style=\"" + tc + ";font-weight:700\">" + p[0].split("·").join("<br>") + (p[5] ? "*" : "") + "</td><td style=\"" + tc + "\">" + pair(p[1], p[2]) + "</td><td style=\"" + tc + "\">" + pair(p[3], p[4]) + "</td></tr>").join("") + "</table>" : "";
-          const notes = rd ? [per.some((p) => p[5]) ? "* 평일은 월 합계로 추정" : rd[6] && !per.length ? "평일은 월 합계로 추정" : "", rd[8] ? rd[8] + "은 다른 노선 개찰구에 합산" : "", rd[7] ? rd[7] + " 승객 제외" : "", per.length ? "찍은 개찰구 기준(환승객 제외)" : ""].filter(Boolean).join(" · ") : "";
-          const ride = "<div style=\"padding:8px 14px 9px;border-top:1px solid #eef1f5;text-align:center;color:#475569\"><div style=\"font-weight:800;color:#0f172a\">출근시간 06~09시 · 하루 평균</div>"
-            + (rd ? rideRow("승차", "#2563eb", rd[2], rd[3]) + rideRow("하차", "#dc2626", rd[4], rd[5]) : "<div style=\"margin-top:4px;color:#94a3b8\">시간대별 자료 없음</div>")
-            + perTb
-            + (notes ? "<div style=\"margin-top:4px;font-size:10.5px;color:#94a3b8\">" + notes + "</div>" : "") + "</div>";
           mtTip.innerHTML = "<div style=\"padding:10px 14px 6px;background:linear-gradient(180deg,#f8fafc,#fff);border-bottom:1px solid #eef1f5\">"
             + "<div style=\"font-size:15px;font-weight:800;color:#0f172a;margin-bottom:5px\">" + name + (name.endsWith("역") ? "" : "역") + "</div><div>" + chips + "</div></div>"
             + "<div style=\"padding:4px 0 6px\">" + rows + "</div>"
-            + ride
             + "<div style=\"padding:6px 14px 8px;background:#f8fafc;color:#94a3b8;font-size:10.5px;border-top:1px solid #eef1f5\">지하철 이동시간은 평일 오전 8시 출발 · 지하철+도보 최적경로</div>";
           mtTip.style.visibility = "hidden"; mtTip.style.width = "1200px"; mtTip.style.display = "block";
           // 칩 폭은 이번 말풍선에서 가장 긴 글자에 맞춰 전부 같게(2026-11-12 사용자: 길이는 일치, 여백은 최소)
@@ -14719,10 +14751,11 @@ const originalBase64 = event.target.result;
           mtTip.style.width = (56 * 2 + cc * 2) + "px"; mtTip.style.visibility = "";
           mtPos();
         }
-        document.addEventListener("mouseover", (e) => { const el = e.target.closest && e.target.closest("#map [data-mtn]"); if (el) { mtX = e.clientX; mtY = e.clientY; mtShow(el); } });
-        document.addEventListener("mouseout", (e) => { const el = e.target.closest && e.target.closest("#map [data-mtn]"); if (el && !(e.relatedTarget && el.contains(e.relatedTarget))) mtHide(); });
+        const mtHit = (t) => t && t.closest && (t.closest("#map [data-mrn]") || t.closest("#map [data-mtn]"));
+        document.addEventListener("mouseover", (e) => { const el = mtHit(e.target); if (el) { mtX = e.clientX; mtY = e.clientY; el.hasAttribute("data-mrn") ? mrShow(el) : mtShow(el); } });
+        document.addEventListener("mouseout", (e) => { const el = mtHit(e.target); if (el && !(e.relatedTarget && el.contains(e.relatedTarget))) mtHide(); });
         document.addEventListener("pointermove", (e) => { mtX = e.clientX; mtY = e.clientY; mtPos(); }, true);
-        document.addEventListener("pointerdown", (e) => { mtX = e.clientX; mtY = e.clientY; if (!(e.target.closest && e.target.closest("#map [data-mtn]"))) mtHide(); }, true);
+        document.addEventListener("pointerdown", (e) => { mtX = e.clientX; mtY = e.clientY; if (!mtHit(e.target)) mtHide(); }, true);
         // 지도 표시 모드는 노선 선택과 무관하게 적용(2026-09-22 사용자 요청: 노선 없이 '배경+지하철선만' 도 동작)
         function applyMode() {
           window.__metroLinesOn = mapMode !== "normal";
@@ -14789,6 +14822,8 @@ const originalBase64 = event.target.result;
             save(); redraw();
           });
           const st = mkCheck("역명 표기", showStations, (v) => { showStations = v; save(); redraw(); });
+          const rideChk = mkCheck("승하차인원", showRide, (v) => { showRide = v; save(); redraw(); });
+          rideChk.label.title = "평일 06~09시 하루 평균 (지도를 확대하면 보입니다)";
           // 급행 전체 선택/해제 (2026-09-22 사용자 요청, 기본 해제)
           const exAll = mkCheck("급행 전체 선택 / 해제", false, (v) => {
             data.DATA.forEach((l) => {
@@ -14811,6 +14846,7 @@ const originalBase64 = event.target.result;
           })();
           panel.appendChild(all.label);
           panel.appendChild(st.label);
+          panel.appendChild(rideChk.label);
           panel.appendChild(exAll.label);
           panel.appendChild(document.createElement("hr"));
           data.DATA.forEach((line) => {
