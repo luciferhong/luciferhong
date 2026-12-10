@@ -14633,7 +14633,11 @@ const originalBase64 = event.target.result;
         async function mtShow(el) {
           mtCur = el;
           if (!mtData) {
-            if (!mtLoading) mtLoading = fetch("metroTime.json?v=6").then((r) => r.json()).catch(() => ({ s: {}, dest: [] }));
+            if (!mtLoading) mtLoading = Promise.all([
+              fetch("metroTime.json?v=6").then((r) => r.json()).catch(() => ({ s: {}, dest: [] })),
+              // 출근시간(06~09시) 승하차 인원. 만드는 법 _tools/_build_metro_ridership.py
+              fetch("metroRidership.json?v=1").then((r) => r.json()).catch(() => ({ s: {} })),
+            ]).then(([t, q]) => { t.ride = q.s || {}; return t; });
             mtData = await mtLoading;
             if (mtCur !== el) return;
           }
@@ -14679,9 +14683,25 @@ const originalBase64 = event.target.result;
               + (b ? "<td style=\"" + tdN + "border-left:1px solid #eef1f5\">" + b[0] + "</td><td style=\"" + tdC + "\">" + b[1] + "</td>" : "<td style=\"border-left:1px solid #eef1f5\"></td><td></td>") + "</tr>";
           }
           rows = tb + "</table>";
+          // 출근시간 승하차(2026-12-10 사용자): 역 행 = [위도, 경도, 평일 승차, 주말 승차, 평일 하차, 주말 하차, 평일 환산 여부, 빠진 노선, 개찰구를 같이 쓰는 노선, 노선별[이름, 평일·주말 승차, 평일·주말 하차, 환산 여부]]. 주말 -1 = 자료 없음
+          const rd = (mtData.ride[name] || []).find((a) => Math.abs(a[0] - r[0]) < 0.0005 && Math.abs(a[1] - r[1]) < 0.0005);
+          const num = (v) => "<b style=\"font-size:14px;color:#0f172a\">" + v.toLocaleString() + "</b>명";
+          const rideRow = (label, color, wd, we) => "<div style=\"display:flex;justify-content:center;align-items:baseline;gap:10px;margin-top:4px;white-space:nowrap\"><span style=\"font-weight:800;color:" + color + "\">" + label + "</span>"
+            + "<span>평일 " + num(wd) + "</span><span style=\"color:#cbd5e1\">/</span><span>주말 " + (we < 0 ? "<span style=\"color:#94a3b8\">자료 없음</span>" : num(we)) + "</span></div>";
+          const per = (rd && rd[9]) || [];   // 환승역 노선별
+          const pair = (wd, we) => "<b style=\"color:#0f172a\">" + wd.toLocaleString() + "</b><span style=\"color:#94a3b8\"> / " + (we < 0 ? "-" : we.toLocaleString()) + "</span>";
+          const tc = "padding:3px 6px;border-top:1px solid #f1f5f9;white-space:nowrap;vertical-align:middle";
+          const perTb = per.length ? "<table style=\"width:100%;border-collapse:collapse;margin-top:7px;font-size:12px\"><tr style=\"font-size:10.5px;color:#94a3b8\"><td>노선</td><td>승차 평일 / 주말</td><td>하차 평일 / 주말</td></tr>"
+            + per.map((p) => "<tr><td style=\"" + tc + ";font-weight:700\">" + p[0].split("·").join("<br>") + (p[5] ? "*" : "") + "</td><td style=\"" + tc + "\">" + pair(p[1], p[2]) + "</td><td style=\"" + tc + "\">" + pair(p[3], p[4]) + "</td></tr>").join("") + "</table>" : "";
+          const notes = rd ? [per.some((p) => p[5]) ? "* 평일은 월 합계로 추정" : rd[6] && !per.length ? "평일은 월 합계로 추정" : "", rd[8] ? rd[8] + "은 다른 노선 개찰구에 합산" : "", rd[7] ? rd[7] + " 승객 제외" : "", per.length ? "찍은 개찰구 기준(환승객 제외)" : ""].filter(Boolean).join(" · ") : "";
+          const ride = "<div style=\"padding:8px 14px 9px;border-top:1px solid #eef1f5;text-align:center;color:#475569\"><div style=\"font-weight:800;color:#0f172a\">출근시간 06~09시 · 하루 평균</div>"
+            + (rd ? rideRow("승차", "#2563eb", rd[2], rd[3]) + rideRow("하차", "#dc2626", rd[4], rd[5]) : "<div style=\"margin-top:4px;color:#94a3b8\">시간대별 자료 없음</div>")
+            + perTb
+            + (notes ? "<div style=\"margin-top:4px;font-size:10.5px;color:#94a3b8\">" + notes + "</div>" : "") + "</div>";
           mtTip.innerHTML = "<div style=\"padding:10px 14px 6px;background:linear-gradient(180deg,#f8fafc,#fff);border-bottom:1px solid #eef1f5\">"
             + "<div style=\"font-size:15px;font-weight:800;color:#0f172a;margin-bottom:5px\">" + name + (name.endsWith("역") ? "" : "역") + "</div><div>" + chips + "</div></div>"
             + "<div style=\"padding:4px 0 6px\">" + rows + "</div>"
+            + ride
             + "<div style=\"padding:6px 14px 8px;background:#f8fafc;color:#94a3b8;font-size:10.5px;border-top:1px solid #eef1f5\">평일 오전 8시 출발 · 지하철+도보 최적경로</div>";
           mtTip.style.visibility = "hidden"; mtTip.style.width = "1200px"; mtTip.style.display = "block";
           // 칩 폭은 이번 말풍선에서 가장 긴 글자에 맞춰 전부 같게(2026-11-12 사용자: 길이는 일치, 여백은 최소)
