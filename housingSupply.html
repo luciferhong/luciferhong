@@ -31,6 +31,11 @@
   .scroll { max-height:420px; overflow:auto; border:1px solid var(--line); border-radius:6px; }
   .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:12px; } @media (max-width:860px){ .grid2 { grid-template-columns:1fr; } }
   #msg { color:#dc2626; }
+  .checks { display:flex; flex-wrap:wrap; justify-content:center; gap:6px 18px; margin-top:8px; font-size:13px; }
+  .checks label { display:flex; align-items:center; gap:5px; cursor:pointer; user-select:none; white-space:nowrap; }
+  .checks input { width:15px; height:15px; margin:0; cursor:pointer; }
+  .checks i { width:20px; border-top:3px solid; }
+  .checks i.bar { width:12px; height:12px; border:0; border-radius:2px; }
 </style>
 </head>
 <body>
@@ -58,7 +63,14 @@
   <div class="card">
     <h2 id="mainTitle">공급 흐름과 미분양</h2>
     <div class="chartbox"><canvas id="cMain"></canvas></div>
-    <div class="note">막대 = 기간 합계(인허가·착공·준공, 왼쪽 축) · 빨간 선 = 기간 말 미분양 잔량(오른쪽 축). 인허가는 2013-01, 착공은 2011-01, 준공은 2010-08, 미분양은 2007-01.</div>
+    <div class="checks" id="mainChecks">
+      <label><input type="checkbox" value="permit" checked style="accent-color:#3b82f6"><i class="bar" style="background:#3b82f6"></i>인허가</label>
+      <label><input type="checkbox" value="start" checked style="accent-color:#f59e0b"><i class="bar" style="background:#f59e0b"></i>착공</label>
+      <label><input type="checkbox" value="done" checked style="accent-color:#10b981"><i class="bar" style="background:#10b981"></i>준공</label>
+      <label><input type="checkbox" value="unsold" checked style="accent-color:#ef4444"><i style="border-color:#ef4444"></i>총 미분양(준공후 포함)</label>
+      <label><input type="checkbox" value="after" checked style="accent-color:#7f1d1d"><i style="border-color:#7f1d1d;border-top-style:dashed"></i>준공후 미분양</label>
+    </div>
+    <div class="note">막대 = 기간 합계(인허가·착공·준공, 왼쪽 축) · 빨간 선·점선 = 기간 말 미분양 잔량(오른쪽 축). 인허가는 2013-01, 착공은 2011-01, 준공은 2010-08, 미분양은 2007-01.</div>
   </div>
 
   <div class="card">
@@ -155,13 +167,17 @@ function render(){
   const dPermit = ag(fm.permit, flow.permit, 'sum'), dStart = ag(fm.start, flow.start, 'sum'), dDone = ag(fm.done, flow.done, 'sum');
   const dUn = ag(U.months, usTot, 'last');
 
+  const on = {}; document.querySelectorAll('#mainChecks input').forEach(c => on[c.value] = c.checked);
+  const pr = lbl.length>80 ? 0 : 2;
+  const line = (key, label, data, color, more) => Object.assign({ type:'line', label, data,borderColor:color, backgroundColor:color, borderWidth:1.5, pointRadius:pr, tension:.2, spanGaps:true, hidden:!on[key], yAxisID:'y', order:2 }, more);
+  const bar = (key, label, data, color) => ({ type:'bar', label, data, backgroundColor:color, hidden:!on[key], yAxisID:'y', order:2, categoryPercentage:.9, barPercentage:1 });
   draw('cMain', 'bar', lbl, [
-    { type:'bar', label:'인허가', data:dPermit, backgroundColor:'#3b82f6', yAxisID:'y', order:2 },
-    { type:'bar', label:'착공', data:dStart, backgroundColor:'#f59e0b', yAxisID:'y', order:2 },
-    { type:'bar', label:'준공', data:dDone, backgroundColor:'#10b981', yAxisID:'y', order:2 },
-    { type:'line', label:'총 미분양(잔량, 준공후 포함)', data:dUn, borderColor:'#ef4444', backgroundColor:'#ef4444', yAxisID:'y1', pointRadius: lbl.length>80?0:2, tension:.2, spanGaps:true, order:1 },
-    { type:'line', label:'└ 준공후 미분양(총 미분양의 일부)', data:ag(U.months, us.map(c => c[1]), 'last'), borderColor:'#7f1d1d', backgroundColor:'#7f1d1d', borderDash:[5,4], yAxisID:'y1', pointRadius:0, tension:.2, spanGaps:true, order:1 }
-  ], { y:{ position:'left', title:{display:true,text:'호'}, beginAtZero:true }, y1:{ position:'right', title:{display:true,text:'미분양(호)'}, beginAtZero:true, grid:{drawOnChartArea:false} } });
+    bar('permit', '인허가', dPermit, '#3b82f6'),
+    bar('start', '착공', dStart, '#f59e0b'),
+    bar('done', '준공', dDone, '#10b981'),
+    line('unsold', '총 미분양(잔량, 준공후 포함)', dUn, '#ef4444', { yAxisID:'y1', borderWidth:3, order:1 }),
+    line('after', '└ 준공후 미분양(총 미분양의 일부)', ag(U.months, us.map(c => c[1]), 'last'), '#7f1d1d', { yAxisID:'y1', borderWidth:2.5, borderDash:[5,4], pointRadius:0, order:1 })
+  ], { y:{ display: on.permit || on.start || on.done, position:'left', title:{display:true,text:'호'}, beginAtZero:true }, y1:{ display: on.unsold || on.after, position:'right', title:{display:true,text:'미분양(호)'}, beginAtZero:true, grid:{drawOnChartArea:false} } }, false);
 
   const dDoneAft = ag(U.months, us.map(c => c[1]), 'last');
   const dBefore = ag(U.months, us.map(c => (c[0]==null ? null : c[0] - (c[1]||0))), 'last');
@@ -249,10 +265,10 @@ function renderSido(){
   $('tSido').innerHTML = tableHtml('sido', ['시도','미분양','준공후','전월比','전년동월比','인허가(최근 12개월 누적)','착공(최근 12개월 누적)','준공(최근 12개월 누적)'], rows, null, cur);
 }
 
-function draw(id, type, labels, datasets, scales){
+function draw(id, type, labels, datasets, scales, legend = true){
   const ctx = $(id); if (charts[id]) charts[id].destroy();
   charts[id] = new Chart(ctx, { type, data:{ labels, datasets }, options:{ responsive:true, maintainAspectRatio:false, interaction:{ mode:'index', intersect:false },
-    scales: Object.assign({ x:{ ticks:{ maxTicksLimit:14, autoSkip:true } } }, scales), plugins:{ legend:{ position:'bottom' }, tooltip:{ callbacks:{ label:c => `${c.dataset.label}: ${fmt(c.parsed.y)}호` } } } } });
+    scales: Object.assign({ x:{ ticks:{ maxTicksLimit:14, autoSkip:true } } }, scales), plugins:{ legend:{ display:legend, position:'bottom' }, tooltip:{ callbacks:{ label:c => `${c.dataset.label}: ${fmt(c.parsed.y)}호` } } } } });
 }
 
 function fillSido(){
@@ -277,7 +293,7 @@ async function init(){
   fillSido(); fillSgg(); setPreset(0); render();
   $('selSido').onchange = e => { state.sido = e.target.value; state.sgg = ''; state.sggSido = ''; fillSgg(); render(); };
   $('selSgg').onchange = e => { const o = e.target.selectedOptions[0]; state.sgg = e.target.value; state.sggSido = o && o.dataset.s; render(); };
-  ['selUnit','from','to'].forEach(id => $(id).onchange = render);
+  ['selUnit','from','to','mainChecks'].forEach(id => $(id).onchange = render);
   document.querySelectorAll('.presets button').forEach(b => b.onclick = () => { setPreset(+b.dataset.y); render(); });
   document.addEventListener('click', e => {
     const th = e.target.closest('th[data-t]');
