@@ -1,0 +1,663 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>과거시장 차트</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 13px/1.5 "Malgun Gothic", system-ui, sans-serif; color: #222; background: #fff; }
+  /* 첫 화면은 조작줄 + 차트 + 체크박스로 꽉 채운다 */
+  .screen { height: 100vh; height: 100dvh; min-height: 460px; display: flex; flex-direction: column; padding: 8px 12px; gap: 6px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin: -8px -12px 0; padding: 10px 16px; background: linear-gradient(90deg, #1b2a4a, #2c4a7c); color: #fff; box-shadow: 0 2px 6px rgba(0,0,0,.18); }
+  .bar .brand { font-size: 17px; margin-right: 10px; letter-spacing: -.3px; }
+  .bar select, .bar button { height: 28px; color: #222; background: #fff; border-color: transparent; }
+  .bar button { color: #fff; background: rgba(255,255,255,.14); border-color: rgba(255,255,255,.35); }
+  .bar button:hover { background: rgba(255,255,255,.28); }
+  .bar .note { color: #c9d4ea; margin-left: auto; }
+  button, select { font: inherit; padding: 2px 10px; border: 1px solid #ccc; border-radius: 6px; background: #fff; cursor: pointer; }
+  button.on { background: #222; color: #fff; border-color: #222; }
+  #tip, #delta { position: absolute; z-index: 5; display: none; background: rgba(255,255,255,.95); border: 1px solid #bbb; border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,.15); padding: 6px 10px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  #tip { z-index: 6; pointer-events: none; }
+  #tip div { display: flex; align-items: center; }
+  #tip b.v { margin-left: auto; padding-left: 14px; }
+  #tip div.pol { display: block; width: 360px; white-space: normal; word-break: keep-all; margin-top: 4px; }
+  #tip.wide div.pol { width: 600px; }
+  #tip div.pol.first { border-top: 1px solid #ddd; padding-top: 4px; }
+  #tip div.pol ul { margin: 2px 0 0; padding-left: 16px; }
+  #tip div.pol div.sub { display: block; margin: 3px 0 0 8px; }
+  .eff { color: #555; font-variant-numeric: tabular-nums; }
+  #polList .sub { margin: 4px 0 0 8px; }
+  #delta h3 { margin: 0 0 4px; font-size: 13px; display: flex; gap: 12px; justify-content: space-between; align-items: center; }
+  #delta td { padding: 1px 6px; text-align: right; }
+  #delta td:first-child { text-align: left; }
+  .key { display: inline-block; width: 14px; height: 3px; margin-right: 5px; vertical-align: middle; border-radius: 2px; }
+  .key.dash { height: 0; border-top: 3px dashed; background: none !important; }
+  .box { position: relative; flex: 1; min-height: 0; }
+  #chart { cursor: crosshair; touch-action: pan-y; user-select: none; }
+  .picks { display: flex; flex-wrap: wrap; gap: 4px 18px; align-items: center; justify-content: center; }
+  .picks label { cursor: pointer; white-space: nowrap; }
+  .picks input { vertical-align: middle; margin: 0 5px 0 0; }
+  #help { position: fixed; inset: 0; z-index: 100; background: rgba(0,0,0,.4); overflow: auto; padding: 20px 10px; }
+  #help[hidden] { display: none; }
+  #help .card { max-width: 820px; margin: 0 auto; background: #fff; border-radius: 10px; padding: 16px 22px; }
+  #help h2 { font-size: 16px; margin: 6px 0; }
+  #help h3 { font-size: 13px; margin: 14px 0 4px; }
+  #help p, #help ul { margin: 4px 0; }
+  #helpClose { position: sticky; top: 0; float: right; }
+  /* 정책 연표 창 */
+  #polSheet { position: fixed; inset: 0; z-index: 100; background: rgba(0,0,0,.4); display: flex; justify-content: center; padding: 20px 10px; }
+  #polSheet[hidden] { display: none; }
+  #polSheet .card { width: 100%; max-width: 760px; max-height: 100%; display: flex; flex-direction: column; background: #fff; border-radius: 10px; overflow: hidden; }
+  #polSheet header { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 10px 18px; border-bottom: 1px solid #ddd; }
+  #polSheet header h2 { font-size: 16px; margin: 0 8px 0 0; }
+  #polClose { margin-left: auto; }
+  #polList { flex: 1; overflow: auto; padding: 0 18px 14px; word-break: keep-all; }
+  #polList h3 { position: sticky; top: 0; background: #fff; margin: 0; padding: 12px 0 4px; font-size: 15px; border-bottom: 2px solid #222; }
+  #polList .ev { display: flex; gap: 10px; padding: 8px 0; border-bottom: 1px solid #eee; }
+  #polList .when { flex: none; width: 96px; font-variant-numeric: tabular-nums; color: #555; }
+  #polList .what ul { margin: 2px 0 0; padding-left: 16px; color: #333; }
+  #polList .what { min-width: 0; }
+  #polList .src { margin: 2px 0 0 16px; font-size: 12px; color: #666; }
+  #polList .src a { color: #1565c0; }
+  .note { color: #666; font-size: 12px; }
+</style>
+</head>
+<body>
+<div class="screen">
+  <div class="bar">
+    <strong class="brand">과거시장 차트</strong>
+    <label>지역 <select id="region"></select></label>
+    <span id="sggNote" style="font-size:12px;opacity:.85" hidden></span>
+    <label>기간 <select id="y0" aria-label="시작 연도"></select> ~ <select id="y1" aria-label="종료 연도"></select></label>
+    <button id="helpBtn">설명</button>
+    <button id="polBtn">정책</button>
+    <span class="note">휠: 확대·축소 · Shift+드래그: 확대한 구간 좌우 이동 · 드래그: 구간 변화량과 구간 확대 · 해제는 Esc 또는 클릭</span>
+  </div>
+  <div class="box"><canvas id="chart"></canvas><div id="delta"></div><div id="tip"></div></div>
+  <div class="picks" id="picks"></div>
+</div>
+
+<div id="polSheet" hidden>
+  <div class="card">
+    <header>
+      <h2>부동산 정책 연표</h2>
+      <span id="polKind"><button data-v="" class="on">전체</button> <button data-v="규제"><b style="color:#d32f2f">●</b> 규제</button> <button data-v="완화"><b style="color:#178a50">●</b> 완화</button></span>
+      <button id="polOrder">최신순</button>
+      <button id="polClose">닫기</button>
+      <span class="note" style="width:100%">대책은 발표일로 묶고 항목마다 시행일 표시 · 출처는 국토부 → 정부·기관 → 언론 순이며 대부분 제목·검색 요약으로 맞췄습니다. 세부 수치는 원문으로 확인하세요.</span>
+    </header>
+    <div id="polList"></div>
+  </div>
+</div>
+
+<div id="help" hidden>
+  <div class="card">
+    <button id="helpClose">닫기</button>
+    <h2>값은 어떻게 나온 것인가</h2>
+
+    <h3>매매지수 · 전세지수</h3>
+    <p>KB국민은행이 표본 아파트의 가격을 매달 조사해 만든 <b>상대값</b>입니다. 2026년 1월을 100으로 놓습니다. 90이면 그때가 2026년 1월보다 10% 낮았다는 뜻입니다.</p>
+
+    <h3>정책 시점</h3>
+    <p>매매지수 선 위의 점은 부동산 대책이 <b>발표된 달</b>(대책 이름이 없는 정책은 시행된 달)입니다(<b style="color:#d32f2f">●</b> 규제, <b style="color:#178a50">●</b> 완화). 점에 마우스를 올리면 그 달의 정책이 나옵니다. 2006년부터이며, 매매지수를 켜야 보입니다.</p>
+
+    <h3>기준금리</h3>
+    <p>한국은행 금융통화위원회가 정하는 정책금리입니다. 계산값이 아니라 결정값이며, 월별 값을 그대로 씁니다.</p>
+
+    <h3>주택담보대출 · 전세자금대출 금리</h3>
+    <p>한국은행이 발표하는 <b>예금은행 신규취급액 기준 가중평균금리</b>입니다. 그달 새로 나간 대출의 금리를 대출금액으로 가중평균합니다.<br>
+    예: 4%로 3억 원, 5%로 1억 원이면 (4×3 + 5×1) ÷ 4 = 4.25%<br>
+    고정형과 변동형이 섞여 있고, 보험사·상호금융 대출은 빠집니다. 개인이 받는 금리는 신용도와 우대조건에 따라 다릅니다.</p>
+
+    <h3>통화량 M2</h3>
+    <p>현금, 요구불예금, 수시입출식 예금, MMF, 만기 2년 미만 예·적금과 금융상품 등을 합친 <b>광의통화</b>의 월평균 잔액(원계열)입니다.<br>
+    2025년 12월 개편에서 ETF 등 수익증권이 빠졌습니다.</p>
+
+    <h3>공급물량</h3>
+    <p>아파트 세대수를 월별로 나타낸 값입니다. 수도권은 서울·경기·인천의 합계입니다.<br>
+    <b>2010년 7월까지</b>: 한국부동산원 단지 명부의 세대수를 사용승인일 기준으로 더한 값입니다.<br>
+    <b>2010년 8월부터</b>: 국토교통부 아파트 준공실적(공공·민간 합계)입니다.<br>
+    <b>연한 막대</b>: 준공실적이 나온 다음 달부터는 한국부동산원·부동산R114의 입주예정물량(30세대 이상)입니다. 실제 입주 시기와 물량은 달라질 수 있습니다.<br>
+    준공·사용승인 시점은 실제 입주일과 다를 수 있습니다. 재개발 단지는 입주한 뒤 몇 년이 지나 사용승인이 나기도 합니다.</p>
+
+    <h3>매매 거래량</h3>
+    <p>국토교통부 공식 통계인 아파트 매매거래현황(한국부동산원 작성, KOSIS)입니다. 2006년 1월부터입니다.<br>
+    <b>신고일 기준</b>입니다. 계약 후 신고 기한이 30일이라 실제 계약 흐름보다 한 달쯤 늦게 나타날 수 있습니다.</p>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+// 지역은 서울·수도권·광역시만. 광주의 KB 지수는 개편 전 이름의 계열에 과거 값이 있다
+const SIDOS = ['서울', '수도권', '부산', '대구', '인천', '광주', '대전', '울산'];
+const KB_KEY = { '광주': '(구)광주광역시', '전남': '(구)전라남도' };
+// 수도권: 지수는 KB 발표 계열 그대로, 공급·거래량은 세 시도를 합친다
+const CAPITAL = ['서울', '경기', '인천'];
+function addUp(src) {
+  const o = {};
+  CAPITAL.forEach(n => Object.entries(src[n] || {}).forEach(([k, v]) => o[k] = (o[k] || 0) + v));
+  return o;
+}
+const ym = (y, m) => '' + y + String(m).padStart(2, '0');
+const add = (s, n) => { const t = +s.slice(0, 4) * 12 + (+s.slice(4)) - 1 + n; return ym(Math.floor(t / 12), t % 12 + 1); };
+const label = s => s.slice(0, 4) + '.' + s.slice(4);
+const num = (v, d = 1) => v == null ? '–' : v.toLocaleString('ko-KR', { minimumFractionDigits: d, maximumFractionDigits: d });
+const signed = (v, d = 1) => (v > 0 ? '+' : '') + num(v, d);
+const NOW = ym(new Date().getFullYear(), new Date().getMonth() + 1);
+
+// key, 이름, 색, 축, 선 모양
+const ITEMS = [
+  ['sale', '매매지수', '#2a78d6', 'idx'],
+  ['rent', '전세지수', '#eb6834', 'idx'],
+  ['base', '기준금리', '#4a3aa7', 'pct', [5, 3]],
+  ['mortgage', '주택담보대출 금리', '#e34948', 'pct', [5, 3]],
+  ['jeonse', '전세자금대출 금리', '#1baf7a', 'pct'],
+  ['m2', '통화량 M2(조원)', '#52514e', 'm2', [2, 2]],
+  ['sup', '공급(월) 진한=입주·준공, 연한=예정', '#b9c9de', 'sup'],
+  ['vol', '매매 거래량(월, 신고일)', '#e87ba4', 'sup']
+];
+const PICK_KEY = 'marketChart_picks';
+let picks = new Set(['sale', 'rent', 'mortgage', 'sup']);
+try { const v = JSON.parse(localStorage.getItem(PICK_KEY)); if (Array.isArray(v)) picks = new Set(v); } catch (e) {}
+const keyOf = it => it[4]
+  ? `<i class="key dash" style="border-color:${it[2]}"></i>`
+  : `<i class="key" style="background:${it[2]}${it[3] === 'sup' ? ';height:8px' : ''}"></i>`;
+
+let D, months = [], series = {}, supply = null, volume = null, chart = null, hover = null;
+// 차트는 항상 이 달부터(그 앞은 보여 주지 않는다)
+const FIRST = '200601';
+let sel = null, drag = false;   // sel = {a, b} (months 순번)
+let view = null, pan = null;    // 확대해서 보는 구간 {a, b} (months 순번, null 이면 전체)
+const MIN_SPAN = 6;             // 가장 크게 확대했을 때의 개월 수
+const shown = () => view || { a: 0, b: months.length - 1 };
+const inView = i => i >= shown().a && i <= shown().b;
+let G = { units: {}, data: {}, top: {} };              // 광주 자료(광주만 따로 만든다)
+// 따로 만든 자료를 쓰는 곳의 열쇠. 광주만 있다
+const unitKey = () => { const k = $('region').value + '|'; return G.data[k] ? k : null; };
+
+// 정책 시점: policy_history.md 의 표(시행일 | 규제·완화 | 내용 | 세부 조치)를 읽어,
+// 같은 대책에서 나온 항목은 대책 발표일로 묶고 발표한 달에 놓는다. 대책 이름이 없으면 시행한 달.
+let policy = {}, showPolicy = localStorage.getItem('marketChart_policy') !== '0';
+const POL_COLOR = { '규제': '#d32f2f', '완화': '#178a50', '혼합': '#e08a00' };
+const kindOf = list => list.every(p => p.kind === list[0].kind) ? list[0].kind : '혼합';
+function parsePolicy(md) {
+  const groups = {}, o = {};
+  for (const line of md.split('\n')) {
+    const m = line.match(/^\|\s*((\d{4})\.(\d{2})[^|]*?)\s*\|\s*(규제|완화)\s*\|\s*([^|]+?)\s*\|\s*([^|]*?)\s*\|(?:[^|]*\|\s*([^|]*?)\s*\|)?/);
+    if (!m) continue;
+    const a = m[5].match(/\s*\(((\d{1,2})\.(\d{1,2}) (대책|방안))\)/);
+    const sub = { date: m[1], kind: m[4], text: a ? m[5].replace(a[0], '') : m[5], items: m[6].split(' / ').filter(Boolean),
+      src: [...(m[7] || '').matchAll(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g)].map(x => ({ name: x[1], url: x[2] })) };
+    let key = m[2] + m[3], sort = m[1], ann = null, name = '';
+    if (a) {
+      const year = +m[2] - (+a[2] > +m[3] ? 1 : 0);   // 연말에 발표해 이듬해 시행한 경우
+      const mm = a[2].padStart(2, '0');
+      key = year + mm;
+      ann = sort = `${year}.${mm}.${a[3].padStart(2, '0')}`;
+      name = a[1];
+    }
+    const id = ann ? ann + name : line;
+    (groups[id] = groups[id] || { key, sort, ann, name, subs: [] }).subs.push(sub);
+  }
+  for (const g of Object.values(groups)) (o[g.key] = o[g.key] || []).push(g);
+  for (const k in o) o[k].sort((a, b) => a.sort.localeCompare(b.sort));
+  return o;
+}
+// 묶음 하나를 [머리글, 본문] 으로. 날짜는 연도가 같으면 월.일만
+function polParts(g, subs, withSrc) {
+  const year = g.sort.slice(0, 4);
+  const day = d => d.startsWith(year) ? d.slice(5) : d;
+  const mark = k => `<b style="color:${POL_COLOR[k]}">${'●'} ${k}</b>`;
+  // 출처 링크는 [정책] 창에서만 (툴팁은 눌리지 않음)
+  const srcs = p => !withSrc ? '' : `<div class="src">출처: ${p.src.map(s => `<a href="${s.url.replace(/"/g, '%22')}" target="_blank" rel="noopener noreferrer">${s.name}</a>`).join(' · ') || '없음 (기억에 의존)'}</div>`;
+  const list = p => `<ul>${p.items.map(t => `<li>${t}</li>`).join('')}</ul>${srcs(p)}`;
+  const eff = p => `<span class="eff">${day(p.date)} 시행</span>`;
+  if (!g.ann) return { day: day(subs[0].date) + ' 시행', body: `${mark(subs[0].kind)} <b>${subs[0].text}</b>${list(subs[0])}` };
+  return {
+    day: day(g.ann) + ' 발표',
+    body: `${mark(kindOf(subs))} <b>${g.name}</b>` +
+      subs.map(p => `<div class="sub">${eff(p)} <b>${p.text}</b>${list(p)}</div>`).join('')
+  };
+}
+// 매매지수 선 위에 직접 찍는 정책 표시 [{i, x, y, kind}]
+// c: 그리는 중인 차트. new Chart() 안에서 그릴 때는 전역 chart 가 아직 직전(지운) 차트라 반드시 넘겨받는다
+function policyDots(c = chart) {
+  if (!showPolicy || !picks.has('sale') || !c) return [];
+  const { x, idx } = c.scales;
+  return months.flatMap((k, i) => {
+    const list = policy[k], v = series.sale[i];
+    if (!list || v == null || !inView(i)) return [];
+    const kind = kindOf(list.flatMap(g => g.subs));
+    return [{ i, x: x.getPixelForValue(i), y: idx.getPixelForValue(v), kind }];
+  });
+}
+// 색: 규제 빨강, 완화 초록, 한 달에 둘 다 = 주황
+function dot(ctx, d, r) {
+  ctx.beginPath();
+  ctx.arc(d.x, d.y, r, 0, Math.PI * 2);
+  ctx.fillStyle = POL_COLOR[d.kind]; ctx.fill();
+  ctx.lineWidth = 1.5; ctx.strokeStyle = '#fff'; ctx.stroke();
+}
+
+function build() {
+  const region = $('region').value, key = unitKey();
+  const own = region === '수도권'
+    ? { supply: addUp(D.supply), volume: addUp(D.volume || {}) }
+    : key && G.data[key];
+  supply = own ? own.supply : D.supply[region];
+  volume = own ? own.volume : (D.volume || {})[region];
+  $('sggNote').hidden = region !== '광주';
+  $('sggNote').textContent = '광주는 2026.07부터 전남광주로 합쳐 발표돼 준공실적이 없습니다';
+  checks();
+  const end = D.planLast;
+  months = [];
+  for (let k = FIRST; k <= end; k = add(k, 1)) months.push(k);
+  sel = null;
+  hover = null;
+
+  const at = src => months.map(k => src[k] ?? null);
+
+  series = {
+    sale: at(own?.sale || D.sale[KB_KEY[region] || region]),
+    rent: at(own?.rent || D.rent[KB_KEY[region] || region]),
+    base: at(D.rate.base),
+    mortgage: at(D.rate.mortgage),
+    jeonse: at(D.rate.jeonse),
+    m2: months.map(k => { const v = D.m2.new[k] ?? D.m2.old[k]; return v == null ? null : v / 1000; }),
+    sup: at(supply || {}),
+    vol: at(volume || {})
+  };
+  draw();
+  readout();
+  delta();
+}
+
+const marks = {
+  id: 'marks',
+  beforeDatasetsDraw(c) {
+    if (!sel || sel.a === sel.b) return;
+    const { ctx, chartArea: a, scales: { x } } = c;
+    const l = x.getPixelForValue(Math.min(sel.a, sel.b)), r = x.getPixelForValue(Math.max(sel.a, sel.b));
+    ctx.save(); ctx.fillStyle = 'rgba(42,120,214,.10)'; ctx.fillRect(l, a.top, r - l, a.bottom - a.top);
+    ctx.strokeStyle = '#2a78d6'; ctx.strokeRect(l, a.top, r - l, a.bottom - a.top); ctx.restore();
+  },
+  afterDraw(c) {
+    const { ctx, chartArea: a, scales: { x } } = c;
+    const line = (i, color, dash) => {
+      if (i == null || i < 0 || !inView(i)) return;
+      const px = x.getPixelForValue(i);
+      ctx.save(); ctx.strokeStyle = color; ctx.setLineDash(dash); ctx.beginPath();
+      ctx.moveTo(px, a.top); ctx.lineTo(px, a.bottom); ctx.stroke(); ctx.restore();
+    };
+    line(months.indexOf(NOW), '#999', [3, 3]);
+    line(hover, '#222', []);
+    ctx.save();
+    policyDots(c).forEach(d => dot(ctx, d, d.i === hover ? 7 : 4.5));
+    ctx.restore();
+  }
+};
+
+function axis(title, pos, show, extra) {
+  return Object.assign({
+    display: show, position: pos,
+    title: { display: true, text: title },
+    grid: { color: '#eee', drawOnChartArea: pos === 'left' }, border: { display: false }
+  }, extra);
+}
+
+// 연도 칸은 지금 보는 구간을 따라간다(휠·드래그로 바꿔도)
+function syncYears() {
+  const { a, b } = shown();
+  if (!$('y0').options.length) {
+    const years = [...new Set(months.map(k => k.slice(0, 4)))];
+    $('y0').innerHTML = $('y1').innerHTML = years.map(y => `<option>${y}</option>`).join('');
+  }
+  $('y0').value = months[a].slice(0, 4);
+  $('y1').value = months[b].slice(0, 4);
+}
+
+// 고른 시작 연도 1월 ~ 종료 연도 12월. 앞뒤가 뒤집히면 방금 고른 해 하나만 본다
+function pickYears(e) {
+  let y0 = $('y0').value, y1 = $('y1').value;
+  if (y0 > y1) y0 = y1 = e.target.value;
+  const i = months.indexOf(y0 + '01'), j = months.indexOf(y1 + '12');
+  setView(i, j < 0 ? months.length - 1 : j);
+}
+
+function draw() {
+  syncYears();
+  if (chart) chart.destroy();
+  const on = ITEMS.filter(it => picks.has(it[0]));
+  const used = new Set(on.map(it => it[3]));
+  const { a: lo, b: hi } = shown(), count = hi - lo + 1;
+  const width = Math.max(1, ($('chart').parentNode.clientWidth - 160) / count - 1);
+  const barW = picks.has('sup') && picks.has('vol') ? Math.max(1, width / 2) : width;
+  const datasets = on.map(it => {
+    const [k, , color, ax, dash] = it;
+    if (k === 'sup') return {
+      type: 'bar', data: series.sup, yAxisID: 'sup', order: 2, barThickness: barW, borderRadius: 2,
+      // 입주예정은 연하게
+      backgroundColor: months.map(m => m <= D.doneLast ? color : '#dfe7f2')
+    };
+    if (k === 'vol') return {
+      type: 'bar', data: series.vol, yAxisID: 'sup', order: 2, barThickness: barW, borderRadius: 2,
+      backgroundColor: color
+    };
+    return {
+      type: 'line', data: series[k], yAxisID: ax, order: 1, borderColor: color,
+      borderDash: dash || [], stepped: k === 'base', borderWidth: 2, pointRadius: 0, pointHoverRadius: 0, tension: 0
+    };
+  });
+  // 개수 축(공급·거래량 막대)은 켜 둔 것 중 가장 큰 값에 맞춘다
+  const cntMax = Math.max(0, ...['sup', 'vol'].filter(k => picks.has(k)).flatMap(k => series[k].slice(lo, hi + 1).filter(v => v != null)));
+  chart = new Chart($('chart'), {
+    type: 'bar',
+    data: { labels: months.map(label), datasets },
+    plugins: [marks],
+    options: {
+      animation: false, responsive: true, maintainAspectRatio: false, events: [],
+      plugins: { legend: { display: false }, tooltip: { enabled: false } },
+      scales: {
+        x: {
+          offset: false, grid: { display: false }, min: lo, max: hi,
+          ticks: {
+            autoSkip: false, maxRotation: 0,
+            // 확대할수록 눈금을 달 단위까지 촘촘히
+            callback(v) {
+              const k = months[v], y = +k.slice(0, 4), m = +k.slice(4);
+              if (count <= 30) return m === 1 ? String(y) : count <= 18 || m % 3 === 1 ? m + '월' : null;
+              if (count <= 72) return m === 1 ? String(y) : m === 7 ? '7월' : null;
+              return m === 1 && y % (count > 200 ? 2 : 1) === 0 ? String(y) : null;
+            }
+          }
+        },
+        idx: axis('KB 지수 (2026.01=100)', 'left', used.has('idx')),
+        pct: axis('금리 %', used.has('idx') ? 'right' : 'left', used.has('pct')),
+        m2: axis('M2 (조원)', 'right', used.has('m2'), { beginAtZero: true }),
+        // 선을 가리지 않게 막대는 아래쪽에만
+        sup: axis(picks.has('vol') ? (picks.has('sup') ? '공급(세대) · 거래량(호)' : '거래량(호)') : '공급(세대)', 'right', used.has('sup'),
+          { min: 0, suggestedMax: cntMax * 2.2 || 1 })
+      }
+    }
+  });
+}
+
+// 그려진 선·막대가 차지하는 점들(상자를 놓을 빈 자리를 찾는 데 쓴다)
+let ink = null, inkKey = '';
+function inkPoints() {
+  const key = chart.id + ':' + chart.width + 'x' + chart.height + ':' + shown().a + '-' + shown().b;
+  if (key === inkKey) return ink;
+  const pts = [], STEP = 4;
+  const seg = (x0, y0, x1, y1) => {
+    const n = Math.max(1, Math.ceil(Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0)) / STEP));
+    for (let i = 0; i <= n; i++) pts.push([x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n]);
+  };
+  chart.data.datasets.forEach((ds, d) => {
+    let prev = null;
+    chart.getDatasetMeta(d).data.forEach((el, i) => {
+      if (ds.data[i] == null || !inView(i)) { prev = null; return; }
+      const { x, y } = el.getProps(['x', 'y'], true);
+      if (ds.type === 'bar') {
+        const { base, width } = el.getProps(['base', 'width'], true);
+        for (let dx = -width / 2; dx <= width / 2; dx += STEP) seg(x + dx, y, x + dx, base);
+      } else {
+        if (!prev) pts.push([x, y]);
+        else if (ds.stepped) { seg(prev[0], prev[1], x, prev[1]); seg(x, prev[1], x, y); }
+        else seg(prev[0], prev[1], x, y);
+        prev = [x, y];
+      }
+    });
+  });
+  ink = pts; inkKey = key;
+  return pts;
+}
+
+// 세로선(또는 선택 구간 xl~xr) 옆에서 가장 덜 가리는 자리. last 와 가까울수록 우선해 상자가 덜 튄다
+function findSpot(box, xl, xr, last) {
+  const pts = inkPoints(), a = chart.chartArea, w = box.offsetWidth, h = box.offsetHeight, PAD = 6;
+  const tops = [];
+  for (let y = a.top; y < a.bottom - h; y += 16) tops.push(y);
+  tops.push(Math.max(0, a.bottom - h));
+  let best = null;
+  [16, 48, 96, 160, 240, 340].forEach(gap => [xr + gap, xl - gap - w].forEach(left => {
+    if (left < a.left || left + w > a.right) return;
+    tops.forEach(top => {
+      const near = gap + (last ? Math.abs(top - last.top) * .4 + Math.abs(left - xl - last.dx) * .2 : (top - a.top) * .1);
+      let hit = 0;
+      for (const [px, py] of pts) {
+        if (px > left - PAD && px < left + w + PAD && py > top - PAD && py < top + h + PAD) {
+          hit++;
+          if (best && hit * 1000 + near >= best.score) return;
+        }
+      }
+      const score = hit * 1000 + near;
+      if (!best || score < best.score) best = { left, top, score, dx: left - xl };
+    });
+  }));
+  // 양옆에 자리가 아예 없으면 선 반대쪽 구석
+  return best || { left: (xl + xr) / 2 > (a.left + a.right) / 2 ? a.left : a.right - w, top: a.top, dx: 0 };
+}
+
+function place(box, spot) {
+  box.style.left = spot.left + 'px';
+  box.style.top = spot.top + 'px';
+}
+
+let tipSpot = null;
+function readout() {
+  const tip = $('tip'), i = hover;
+  if (i == null || drag) { tip.style.display = 'none'; return; }
+  const text = k => {
+    if (k === 'sup' || k === 'vol') return series[k][i] == null ? '–' : num(series[k][i], 0);
+    if (k === 'm2') return series.m2[i] == null ? '–' : num(series.m2[i], 0) + '조';
+    return num(series[k][i], k === 'sale' || k === 'rent' ? 1 : 2);
+  };
+  tip.innerHTML = `<div><b>${label(months[i])}</b></div>` +
+    ITEMS.filter(it => picks.has(it[0])).map(it => `<div>${keyOf(it)}${it[1]}<b class="v">${text(it[0])}</b></div>`).join('') +
+    (showPolicy && picks.has('sale') && policy[months[i]] || []).map((g, n) => {
+      const p = polParts(g, g.subs);
+      return `<div class="pol${n ? '' : ' first'}"><span class="eff">${p.day}</span> ${p.body}</div>`;
+    }).join('');
+  tip.style.display = 'block';
+  tip.className = '';
+  if (typeof innerHeight === 'number' && tip.offsetHeight > innerHeight - 40) tip.className = 'wide';   // 지역 목록이 긴 달은 넓혀서 높이를 줄인다
+  const x = chart.scales.x.getPixelForValue(i);
+  tipSpot = findSpot(tip, x, x, tipSpot);
+  place(tip, tipSpot);
+}
+
+// 구간 변화량
+function delta() {
+  const box = $('delta');
+  if (!sel || sel.a === sel.b) { box.style.display = 'none'; return; }
+  const a = Math.min(sel.a, sel.b), b = Math.max(sel.a, sel.b);
+  const rows = ITEMS.filter(it => picks.has(it[0])).map(it => {
+    const [k, name] = it, head = `<tr><td>${keyOf(it)}${name}</td>`;
+    if (k === 'sup') {
+      // 월별 값을 구간만큼 더한다
+      const total = supply ? months.slice(a, b + 1).reduce((t, m) => t + (supply[m] || 0), 0) : null;
+      return head + `<td colspan="3">구간 합계 <b>${total == null ? '–' : num(total, 0) + '세대'}</b></td></tr>`;
+    }
+    if (k === 'vol') {
+      const got = series.vol.slice(a, b + 1).filter(v => v != null);
+      if (!got.length) return head + '<td colspan="3">자료 없음</td></tr>';
+      const total = got.reduce((t, v) => t + v, 0);
+      return head + `<td colspan="3">구간 합계 <b>${num(total, 0)}호</b> · 월평균 <b>${num(total / got.length, 0)}호</b></td></tr>`;
+    }
+    let i = a, j = b;
+    while (i < b && series[k][i] == null) i++;
+    while (j > i && series[k][j] == null) j--;
+    const v0 = series[k][i], v1 = series[k][j];
+    if (v0 == null || i === j) return head + '<td colspan="3">자료 없음</td></tr>';
+    const rate = it[3] === 'pct', d = rate ? 2 : k === 'm2' ? 0 : 1;
+    const change = rate ? signed(v1 - v0, 2) + '%p'
+      : `${signed(v1 - v0, d)}${k === 'm2' ? '조' : ''} (${signed((v1 / v0 - 1) * 100, 1)}%)`;
+    // 자료가 구간보다 짧으면 실제로 비교한 달을 적는다
+    const short = i !== a || j !== b ? `<td style="color:#888">${label(months[i])}~${label(months[j])}</td>` : '';
+    return head + `<td>${num(v0, d)}</td><td>→ ${num(v1, d)}</td><td><b>${change}</b></td>${short}</tr>`;
+  });
+  box.innerHTML = `<h3><span>${label(months[a])} → ${label(months[b])} (${b - a}개월)</span><span><button id="zsel">이 구간 확대</button> <button id="clr">닫기</button></span></h3><table>${rows.join('')}</table>`;
+  box.style.display = 'block';
+  const px = i => chart.scales.x.getPixelForValue(i);
+  place(box, findSpot(box, px(a), px(b), null));
+  $('clr').onclick = clear;
+  $('zsel').onclick = () => setView(a, b);
+}
+
+// 보는 구간을 바꾼다(전체보다 넓으면 전체로)
+function setView(a, b) {
+  const all = months.length - 1, span = Math.max(MIN_SPAN, Math.min(all, Math.round(b - a)));
+  a = Math.max(0, Math.min(all - span, Math.round(a)));
+  view = span >= all ? null : { a, b: a + span };
+  sel = null; hover = null; tipSpot = null;
+  draw(); delta(); readout();
+}
+// f < 1 확대, f > 1 축소. at 은 화면에서 제자리에 두는 달
+function zoom(f, at) {
+  const { a, b } = shown(), span = b - a;
+  const next = f < 1 ? Math.floor(span * f) : Math.ceil(span * f);
+  if (at == null) at = (a + b) / 2;
+  setView(at - (at - a) * next / span, at - (at - a) * next / span + next);
+}
+const move = n => { const { a, b } = shown(); setView(a + n, b + n); };
+
+function clear() { sel = null; drag = false; delta(); chart.draw(); readout(); }
+
+function indexAt(e) {
+  const x = e.clientX - $('chart').getBoundingClientRect().left;
+  return Math.max(shown().a, Math.min(shown().b, Math.round(chart.scales.x.getValueForPixel(x))));
+}
+
+function bind() {
+  const c = $('chart');
+  $('y0').onchange = $('y1').onchange = pickYears;
+  c.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    c.setPointerCapture(e.pointerId);
+    if (e.shiftKey) {
+      const { a, b } = shown();
+      // 보는 폭은 그대로 두고 구간만 옮긴다(전체 보기에서는 옮길 곳이 없다)
+      pan = { x: e.clientX, a, span: b - a, w: chart.chartArea.width / (b - a) };
+      return;
+    }
+    drag = true;
+    const i = indexAt(e);
+    sel = { a: i, b: i };
+    hover = i;
+    delta(); chart.draw(); readout();
+  });
+  c.addEventListener('pointermove', e => {
+    if (pan) {
+      const n = Math.round((pan.x - e.clientX) / pan.w);
+      const a = Math.max(0, Math.min(months.length - 1 - pan.span, pan.a + n));
+      if (a !== shown().a) setView(a, a + pan.span);
+      return;
+    }
+    let i = indexAt(e);
+    if (!drag) {
+      // 정책 점 가까이에서는 그 달을 고른다(달 간격이 좁아 정확히 맞추기 어렵다)
+      const r = c.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
+      let best = 10;
+      policyDots().forEach(d => { const h = Math.hypot(d.x - mx, d.y - my); if (h < best) { best = h; i = d.i; } });
+    }
+    if (i !== hover) {
+      hover = i;
+      if (drag) { sel.b = i; delta(); }
+      chart.draw();
+    }
+    readout();
+  });
+  c.addEventListener('pointerleave', () => { if (drag) return; hover = null; chart.draw(); readout(); });
+  // 전체 보기에서 휠을 내리면 확대 대신 페이지가 스크롤된다
+  c.addEventListener('wheel', e => {
+    const d = e.deltaY || e.deltaX;
+    if (!d || drag) return;
+    const sideways = e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY);
+    if (!view && (sideways || d > 0)) return;
+    e.preventDefault();
+    if (sideways) move(Math.sign(d) * Math.max(1, Math.round((view.b - view.a) * .15)));
+    else zoom(d < 0 ? .75 : 1 / .75, indexAt(e));
+    hover = indexAt(e); chart.draw(); readout();
+  }, { passive: false });
+  const up = () => { pan = null; if (!drag) return; drag = false; if (sel.a === sel.b) clear(); readout(); };
+  c.addEventListener('pointerup', up);
+  c.addEventListener('pointercancel', up);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') clear(); });
+  addEventListener('resize', () => requestAnimationFrame(() => { draw(); delta(); }));
+}
+
+function checks() {
+  $('picks').innerHTML = ITEMS.map(it =>
+    `<label><input type="checkbox" value="${it[0]}" ${picks.has(it[0]) ? 'checked' : ''}>${keyOf(it)}${it[1]}</label>`).join('') +
+    `<label><input type="checkbox" value="policy" ${showPolicy ? 'checked' : ''}>정책 <b style="color:${POL_COLOR['규제']}">●</b> 규제 <b style="color:${POL_COLOR['완화']}">●</b> 완화${Object.values(policy).some(l => kindOf(l.flatMap(g => g.subs)) === '혼합') ? ` <b style="color:${POL_COLOR['혼합']}">●</b> 둘 다` : ''}</label>`;
+  $('picks').querySelectorAll('input').forEach(c => c.onchange = () => {
+    if (c.value === 'policy') {
+      showPolicy = c.checked;
+      localStorage.setItem('marketChart_policy', c.checked ? '1' : '0');
+      chart.draw(); readout();
+      return;
+    }
+    c.checked ? picks.add(c.value) : picks.delete(c.value);
+    localStorage.setItem(PICK_KEY, JSON.stringify([...picks]));
+    draw(); readout(); delta();
+  });
+}
+
+function help(open) {
+  $('help').hidden = !open;
+}
+$('helpBtn').onclick = () => help(true);
+$('helpClose').onclick = () => help(false);
+$('help').onclick = e => { if (e.target === $('help')) help(false); };
+document.addEventListener('keydown', e => { if (e.key === 'Escape') help(false); });
+
+// 정책 연표: 차트 점과 같은 목록을 시간 순서로
+let polKind = '', polNewest = true;
+function polList() {
+  const keys = Object.keys(policy).sort();
+  if (polNewest) keys.reverse();
+  let year = '', html = '';
+  for (const k of keys) {
+    for (const g of polNewest ? [...policy[k]].reverse() : policy[k]) {
+      const subs = g.subs.filter(p => !polKind || p.kind === polKind);
+      if (!subs.length) continue;
+      if (k.slice(0, 4) !== year) { year = k.slice(0, 4); html += `<h3>${year}년</h3>`; }
+      const p = polParts(g, subs, true);
+      html += `<div class="ev"><div class="when">${p.day}</div><div class="what">${p.body}</div></div>`;
+    }
+  }
+  $('polList').innerHTML = html || '<p>정책 목록을 불러오지 못했습니다.</p>';
+  $('polList').scrollTop = 0;
+}
+$('polBtn').onclick = () => { $('polSheet').hidden = false; polList(); };
+$('polClose').onclick = () => { $('polSheet').hidden = true; };
+$('polSheet').onclick = e => { if (e.target === $('polSheet')) $('polSheet').hidden = true; };
+document.addEventListener('keydown', e => { if (e.key === 'Escape') $('polSheet').hidden = true; });
+$('polKind').onclick = e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  polKind = b.dataset.v;
+  [...$('polKind').children].forEach(x => x.className = x === b ? 'on' : '');
+  polList();
+};
+$('polOrder').onclick = () => { polNewest = !polNewest; $('polOrder').textContent = polNewest ? '최신순' : '과거순'; polList(); };
+
+fetch('https://sise-cloud.luciferhong.com/pub/market', { cache: 'no-store' }).then(r => {
+  if (!r.ok) throw new Error(r.status);
+  return r.json();
+}).then(d => {
+  const md = d.policy || '';
+  if (d.sgg) G = d.sgg;
+  D = d;
+  policy = parsePolicy(md);
+  $('region').innerHTML = SIDOS.map(n => `<option>${n}</option>`).join('');
+  $('region').value = '서울';
+  $('region').onchange = build;
+  bind();
+  build();
+}).catch(e => { document.querySelector('.bar .note').textContent = '자료를 불러오지 못했습니다: ' + e.message; });
+</script>
+</body>
+</html>
