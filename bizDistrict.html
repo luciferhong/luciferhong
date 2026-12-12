@@ -552,9 +552,20 @@ const tierCol=k=>GCOL[k]||'#1565d8';
 const GUP={}, GUCOL={}, GUOP={};   // 그룹 → 칠한 폴리곤들 / 그룹 → 현재 색
 function applyGu(){for(const k in GUP)if(GUCOL[k])GUP[k].forEach(pl=>pl.setOptions({strokeColor:GUCOL[k],fillColor:GUCOL[k],fillOpacity:GUOP[k]||.3}));}
 // 카드에 들어간 시군구 경계를 칠한다. 성남시는 카드가 분당구 기준이라 분당구만.
+// 경계 파일은 새 코드(전남광주 12xxx·인천 새 구)인데 업무지구 데이터는 옛 코드다(2026-12-13).
+//   전남광주는 경계를 그대로 두고 코드만 옛 코드로 되돌리고, 인천은 새 구(제물포·영종·서해·검단)를 빼고 옛 중·동·서구 경계(bizIncheonOld.json)를 쓴다.
+const BIZ_NEW2OLD={"12210":"29110","12240":"29140","12270":"29155","12300":"29170","12330":"29200","12110":"46110","12130":"46130","12150":"46150","12170":"46170","12190":"46230","12710":"46710","12720":"46720","12730":"46730","12740":"46770","12750":"46780","12760":"46790","12770":"46800","12780":"46810","12790":"46820","12800":"46830","12810":"46840","12820":"46860","12830":"46870","12840":"46880","12850":"46890","12860":"46900","12870":"46910"};
+function loadSigLegacy(){
+  return Promise.all([fetch('./sig_wgs84_30m.geojson').then(r=>r.json()),fetch('./bizIncheonOld.json').then(r=>r.json()).catch(()=>({features:[]}))]).then(([G,OLD])=>{
+    const drop=new Set(['28125','28155','28275','28290']);
+    const fs=G.features.filter(f=>!drop.has(String(f.properties.sgg_cd)));
+    fs.forEach(f=>{const o=BIZ_NEW2OLD[String(f.properties.sgg_cd)]; if(o)f.properties=Object.assign({},f.properties,{sgg_cd:o});});
+    return Object.assign({},G,{features:fs.concat(OLD.features||[])});
+  });
+}
 function paintGu(map,D,SA){
   if(!SA)return;
-  fetch('./sig_wgs84_30m.geojson').then(r=>r.json()).then(G=>{
+  loadSigLegacy().then(G=>{
     const gg=['수원시','용인시','화성시','성남시'], codeGrp={};
     D.rows.forEach(r=>{
       if(!CFG[r.group])return;
@@ -660,7 +671,7 @@ function initAllTab(){
   const box=document.getElementById('mapAll');
   if(typeof naver==='undefined'||!naver.maps){box.textContent='네이버 지도 로드 실패';return;}
   box.textContent='불러오는 중…';
-  Promise.all([fetch('bizSalaryAll.json').then(r=>r.json()),fetch('./sig_wgs84_30m.geojson').then(r=>r.json()),fetch('bizNation.json').then(r=>r.json()).catch(()=>null),fetch('bizGu.json').then(r=>r.json()).catch(()=>null)]).then(([S,G,NB,GU2])=>{
+  Promise.all([fetch('bizSalaryAll.json').then(r=>r.json()),loadSigLegacy(),fetch('bizNation.json').then(r=>r.json()).catch(()=>null),fetch('bizGu.json').then(r=>r.json()).catch(()=>null)]).then(([S,G,NB,GU2])=>{
     S.work_years=cutY(S.work_years); S.home_years=cutY(S.home_years);
     box.textContent='';
     // 상단(제목·탭·도구줄) 아래부터만 지도를 둔다 — 상단 영역 뒤로 지도가 비치지 않게. 도구줄이 줄바꿈되면 높이가 바뀌므로 창 크기마다 다시 잰다

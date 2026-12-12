@@ -1092,6 +1092,7 @@
 
     const SIDO_NAME_BY_CODE = {
       "11": "서울특별시",
+      "12": "전남광주통합특별시",
       "26": "부산광역시",
       "27": "대구광역시",
       "28": "인천광역시",
@@ -2368,12 +2369,51 @@
       });
     }
 
+    // 전남광주 통합(2026)·인천 구 개편(2026-07): 통계는 새 코드, 경계 파일은 옛 코드 → 로드할 때 경계 코드를 새 코드로 바꾼다.
+    const SGG_NEW2OLD = {"12210":"29110","12240":"29140","12270":"29155","12300":"29170","12330":"29200","12110":"46110","12130":"46130","12150":"46150","12170":"46170","12190":"46230","12710":"46710","12720":"46720","12730":"46730","12740":"46770","12750":"46780","12760":"46790","12770":"46800","12780":"46810","12790":"46820","12800":"46830","12810":"46840","12820":"46860","12830":"46870","12840":"46880","12850":"46890","12860":"46900","12870":"46910"};
+    const SGG_OLD2NEW = Object.fromEntries(Object.entries(SGG_NEW2OLD).map(([n, o]) => [o, n]));
+    let sggOverridePromise = null;
+    function loadSggOverrideOnce() {
+      if (!sggOverridePromise) {
+        sggOverridePromise = fetch("./sggOverride.json").then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      }
+      return sggOverridePromise;
+    }
+
+    // 경계 feature 의 옛 코드 → 통계 코드. 못 찾으면 null(그대로 둔다)
+    function remapFeatureCode(mode, props, items, ovr, nameIndex) {
+      const key = mode === MODE.EMD ? getEmdCode(props) : getAdmCode(props);
+      if (!key || items[key]) return null;
+      const kind = mode === MODE.EMD ? "emd" : "adm";
+      const s = ovr && ovr[kind] ? ovr[kind][key] : null;
+      if (s && items[s + key.slice(5)]) return s + key.slice(5);
+      const n = SGG_OLD2NEW[key.slice(0, 5)];
+      if (n && items[n + key.slice(5)]) return n + key.slice(5);
+      // 인천 옛 중구 등 코드 체계가 바뀐 곳: 새 시군구 안에서 동 이름으로 찾는다
+      const nm = mode === MODE.EMD
+        ? String(props?.A2 || "").trim()
+        : String(props?.adm_nm || "").trim().split(/\s+/).pop();
+      const sgg = s || n || key.slice(0, 5);
+      return (nm && nameIndex.get(sgg + "|" + nm)) || null;
+    }
+
+    function buildNameIndex(items) {
+      const m = new Map();
+      for (const [code, it] of Object.entries(items)) {
+        const nm = String(it?.name || "").trim().split(/\s+/).pop();
+        const k = code.slice(0, 5) + "|" + nm;
+        if (nm && !m.has(k)) m.set(k, code);
+      }
+      return m;
+    }
+
     async function loadModeData(mode) {
       if (state.cache[mode]) return state.cache[mode];
       const cfg = MODE_CONFIG[mode];
 
-      const [popObj, ...geoObjects] = await Promise.all([
+      const [popObj, ovr, ...geoObjects] = await Promise.all([
         fetchJson(cfg.populationUrl),
+        loadSggOverrideOnce(),
         ...cfg.geoUrls.map((u) => fetchJson(u))
       ]);
 
@@ -2383,6 +2423,17 @@
       }
 
       const populationItems = popObj?.items && typeof popObj.items === "object" ? popObj.items : {};
+      const nameIndex = buildNameIndex(populationItems);
+      for (const f of features) {
+        const props = f.properties || (f.properties = {});
+        const nc = remapFeatureCode(mode, props, populationItems, ovr, nameIndex);
+        if (!nc) continue;
+        if (mode === MODE.EMD) props.A1 = nc;
+        else props.adm_cd2 = nc;
+        // 시도·시군구 이름도 통계 쪽 이름으로 맞춘다
+        const toks = String(populationItems[nc]?.name || "").trim().split(/\s+/);
+        if (mode === MODE.ADM && toks.length >= 3) { props.sidonm = toks[0]; props.sggnm = toks.slice(1, -1).join(""); }
+      }
       const loaded = { features, populationItems };
       state.cache[mode] = loaded;
       return loaded;
@@ -2393,12 +2444,24 @@
       const out = {};
       const geoMap = {};
       try {
-        const sigObjects = await Promise.all(SIG_GEO_URLS.map((u) => fetchJson(u)));
+        const [sigObjects, ovr] = await Promise.all([
+          Promise.all(SIG_GEO_URLS.map((u) => fetchJson(u))),
+          loadSggOverrideOnce()
+        ]);
         for (const g of sigObjects) {
-          const feats = Array.isArray(g?.features) ? g.features : [];
+          let feats = Array.isArray(g?.features) ? g.features : [];
+          if (ovr) {
+            // 인천: 옛 중·동·서 제거 + 새 구 4개 추가
+            const drop = new Set(ovr.drop || []);
+            feats = feats.filter((f) => !drop.has(String(f?.properties?.sgg_cd || "").slice(0, 5)));
+            // 경계 파일이 이미 새 구를 가지고 있으면 보정 폴리곤은 넣지 않는다(중복 방지)
+            const have = new Set(feats.map((f) => String(f?.properties?.sgg_cd || "").slice(0, 5)));
+            feats = feats.concat((ovr.sig || []).filter((f) => !have.has(String(f?.properties?.sgg_cd || "").slice(0, 5))));
+          }
           for (const f of feats) {
             const props = f?.properties || {};
-            const code = normalizeDigits(props?.sgg_cd || props?.code || props?.SIG_CD);
+            let code = normalizeDigits(props?.sgg_cd || props?.code || props?.SIG_CD);
+            if (SGG_OLD2NEW[code]) code = SGG_OLD2NEW[code];
             const rawName = String(props?.sgg_nm || props?.name || props?.SIG_KOR_NM || "").trim();
             const name = rawName.replace(/^(서울특별시|서울시|부산광역시|부산시|대구광역시|대구시|인천광역시|인천시|광주광역시|광주시|대전광역시|대전시|울산광역시|울산시|세종특별자치시|세종시|경기도|강원도|충청북도|충청남도|전라북도|전라남도|경상북도|경상남도|제주특별자치도|제주도)\s*/, "").trim();
             if (code.length === 5) {
