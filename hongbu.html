@@ -7612,8 +7612,14 @@
       const __pinnedSgg = new Set();
       // 광주·전남 행정통합(2026): 단지(apt.json)·fin 은 새 시군구 코드(12xxx), 경계·통계 데이터는 옛 코드(29xxx·46xxx).
       // 데이터 파일은 그대로 두고 이 표로만 오간다. 경계 비교는 __sggLegacy, 단지·시트 쪽은 __sggCurrent 를 쓴다.
-      const __SGG_NEW2OLD = {"12210":"29110","12240":"29140","12270":"29155","12300":"29170","12330":"29200","12110":"46110","12130":"46130","12150":"46150","12170":"46170","12190":"46230","12710":"46710","12720":"46720","12730":"46730","12740":"46770","12750":"46780","12760":"46790","12770":"46800","12780":"46810","12790":"46820","12800":"46830","12810":"46840","12820":"46860","12830":"46870","12840":"46880","12850":"46890","12860":"46900","12870":"46910"};
+      const __SGG_NEW2OLD = {};   // 경계 파일이 새 코드로 교체되어(2026-12-13) 변환 불필요 — 함수는 항등으로 남김
       const __SGG_OLD2NEW = Object.fromEntries(Object.entries(__SGG_NEW2OLD).map(([n, o]) => [o, n]));
+      // 시트(매물임장)·학군 파일 이름은 아직 옛 코드(29xxx·46xxx)라 이 표로만 되돌려 찾는다(경계 비교에는 쓰지 않는다).
+      const __SGG_SHEET_NEW2OLD = {"12210":"29110","12240":"29140","12270":"29155","12300":"29170","12330":"29200","12110":"46110","12130":"46130","12150":"46150","12170":"46170","12190":"46230","12710":"46710","12720":"46720","12730":"46730","12740":"46770","12750":"46780","12760":"46790","12770":"46800","12780":"46810","12790":"46820","12800":"46830","12810":"46840","12820":"46860","12830":"46870","12840":"46880","12850":"46890","12860":"46900","12870":"46910"};
+      function __sggSheetLegacy(c) {
+        c = String(c || "").substring(0, 5);
+        return __SGG_SHEET_NEW2OLD[c] || c;
+      }
       function __sggLegacy(c) {
         c = String(c || "").substring(0, 5);
         return __SGG_NEW2OLD[c] || c;
@@ -7626,7 +7632,7 @@
       //   emd/adm 는 법정동·행정동 코드(통계 키)는 그대로 두고 properties.__sgg5 만 덧붙이며, sig 는 옛 구를 빼고 새 구 4개를 넣는다.
       //   보정표는 _tools/_build_sgg_override.py 가 카카오맵 새 구 경계로 만든다.
       let __SGG_OVR = null;
-      const __sggOvrReady = fetch("sggOverride.json").then((r) => (r.ok ? r.json() : null)).then((j) => { __SGG_OVR = j; }).catch(() => {});
+      const __sggOvrReady = Promise.resolve();   // 보정표 폐기(2026-12-13) — 경계 파일이 이미 새 구·새 코드
       function __sggOvrSig(features) {
         if (!__SGG_OVR) return features;
         const drop = new Set(__SGG_OVR.drop || []);
@@ -10716,10 +10722,9 @@
         const hit = window.schoolZoneMap?.get(id);
         if (hit) return hit;
         const s = window.__schoolById?.get(id);
-        const sgg5 = String(s?.cortarNo || "").slice(0, 5);
+        const sgg5 = String(s?.sgg5 || s?.cortarNo || "").slice(0, 5);   // sgg5 = 좌표 기준 현재 시군구 코드(_build_school_split.py)
         if (sgg5.length !== 5) return [];
-        // 광주·전남 통합: 새 코드(12xxx)와 옛 코드(29·46xxx) 파일이 섞여 있어 둘 다 받는다
-        for (const code of new Set([sgg5, __sggLegacy(sgg5)])) {
+        for (const code of new Set([sgg5])) {
           let p = __schoolZoneFiles.get(code);
           if (!p) {
             p = fetchWithETagCache("schoolZones/" + code + ".json")
@@ -12336,7 +12341,7 @@
             // 안드로이드: 앱이 이미 켜져 있으면 https 링크를 받아도 이전 단지 화면에 머문다 (2026-11-03 사용자 보고).
             //   intent 링크로 앱을 새로 띄운다 — launchFlags 0x10008000 = NEW_TASK | CLEAR_TASK. 앱이 없으면 웹으로.
             location.href =
-              `intent://hogangnono.com/apt/${h}/0/0/review#Intent;scheme=https;package=com.hogangnono.hogangnono;` +
+              `intent://hogangnono.com/apt/${h}/0/0/review?_=${Date.now()}#Intent;scheme=https;package=com.hogangnono.hogangnono;` +   // 매번 다른 주소 — 같은 주소로 보고 무시하는 앱 대비(2026-12-13)
               `launchFlags=0x10008000;S.browser_fallback_url=${encodeURIComponent(url)};end`;
           } else {
             location.href = url;
@@ -35160,6 +35165,7 @@ body.cmp-open #map [data-apt-id],body.cmp-open #map [data-apt-id] *{-webkit-user
       }
       // 그 단지의 ctx 를 만든다. sgg5 가 비면 업로드 쪽과 같은 추론기로 한 번 더 구한다.
       async function __ljCtxFor(aptId) {
+        await __ljHomeReady();
         const ctx = __ljAptCtx(aptId);
         if (!ctx.sgg5 && typeof __resolveSgg5 === "function") {
           try {
@@ -35220,6 +35226,146 @@ body.cmp-open #map [data-apt-id],body.cmp-open #map [data-apt-id] *{-webkit-user
         }
       }
 
+      /* ── 단지 → 시트 코드 등록부 (2026-12-13) ──
+         매물임장 시트·사진 파일 이름에는 시군구 코드가 박혀 있다. 행정 개편으로 단지의 시군구 코드가 바뀌면
+         (광주·전남 → 전남광주, 인천 구 개편) 옛 시트를 못 찾는다. 변환표를 두면 개편마다 또 손봐야 하므로,
+         **시트 안의 단지코드(aptId)를 읽어 "이 단지는 이 코드의 시트에 있다"를 스스로 배운다.**
+         · 시트를 성공적으로 읽을 때마다 그 시트의 코드로 갱신(__ljHomeLearn). 표는 어디에도 없다.
+         · 등록부에 있으면 그 코드가 곧 ctx.sgg5 — 시트 이름·사진 파일명·캐시가 전부 그 코드로 일관된다.
+         · 없으면(기록이 없는 단지) 지금 apt.json 의 코드 → 새 기록은 새 시군구 시트로 간다.
+         · 등록부는 드라이브 `maemool/_home.json` 에도 둔다 — 바뀔 때만 올리고, 세션 첫 열기에 한 번 받는다.
+           그 파일이 없을 때만(전체에서 처음 한 번) maemool 의 시트를 모두 읽어 채운다(__ljHomeWarm). */
+      const __LJ_HOME_KEY = "__ljHome_v1";
+      const __LJ_HOME_AT_KEY = "__ljHomeAt_v1";
+      let __ljHomeMap = null; // aptId → 시트 코드
+      function __ljHomeLoad() {
+        if (__ljHomeMap) return __ljHomeMap;
+        try { __ljHomeMap = new Map(Object.entries(JSON.parse(localStorage.getItem(__LJ_HOME_KEY) || "{}") || {})); } catch (_) { __ljHomeMap = new Map(); }
+        return __ljHomeMap;
+      }
+      function __ljHomeGet(aptId) { return __ljHomeLoad().get(String(aptId)) || ""; }
+      // sheetCode 시트를 **성공적으로 다 읽었을 때** 부른다. aptIds = 그 시트에 기록이 있는 단지.
+      function __ljHomeLearn(sheetCode, aptIds) {
+        const code = String(sheetCode || "");
+        if (!/^\d{5}$/.test(code)) return;
+        const m = __ljHomeLoad();
+        const mine = new Set((aptIds || []).map(String));
+        let ch = false;
+        for (const [id, c] of m) if (c === code && !mine.has(id)) { m.delete(id); ch = true; } // 그 시트에서 기록이 다 사라진 단지
+        for (const id of mine) if (!m.has(id)) { m.set(id, code); ch = true; }                  // 이미 다른 시트로 등록된 단지는 뺏지 않는다
+        if (ch) {
+          try { localStorage.setItem(__LJ_HOME_KEY, JSON.stringify(Object.fromEntries(m))); } catch (_) {}
+          __ljHomeSchedulePush(); // 바뀐 때만 드라이브 사본을 갱신한다
+        }
+      }
+      // ── 드라이브 사본 `maemool/_home.json` (2026-12-13) ──
+      // 등록부가 **바뀔 때만** 올리고(몇 초 모아서), 세션 첫 열기에 한 번 받아 온다. 새 기기·캐시 삭제 뒤에도
+      // 시트를 전부 읽지 않아도 된다. 시트가 원본이라 이 파일이 낡거나 깨져도 시트를 읽으면 다시 배운다.
+      const __LJ_HOME_FILE = "_home.json";
+      const __LJ_HOME_DIRTY_KEY = "__ljHomeDirty_v1"; // 아직 못 올린 변경이 있다
+      let __ljHomeFileId = "";
+      let __ljHomePulled = false; // 이번 세션에 드라이브 사본을 확인했다(그 전에는 올리지 않는다)
+      let __ljHomePushT = null;
+      function __ljHomeDirty(on) { try { if (on) localStorage.setItem(__LJ_HOME_DIRTY_KEY, "1"); else localStorage.removeItem(__LJ_HOME_DIRTY_KEY); } catch (_) {} }
+      function __ljHomeIsDirty() { try { return !!localStorage.getItem(__LJ_HOME_DIRTY_KEY); } catch (_) { return false; } }
+      function __ljHomeSchedulePush() {
+        __ljHomeDirty(true);
+        if (!__ljHomePulled) return; // 드라이브 사본을 아직 못 봤다 — 확인한 뒤 올린다(__ljHomeSession)
+        clearTimeout(__ljHomePushT);
+        __ljHomePushT = setTimeout(() => { __ljHomePush().catch((e) => console.warn("[lj] 등록부 올리기 실패(무시 — 다음에 다시):", e?.message || e)); }, 3000);
+      }
+      async function __ljHomeFind(mae) {
+        if (__ljHomeFileId) return __ljHomeFileId;
+        const r = await gapi.client.drive.files.list({
+          q: `'${mae}' in parents and name='${__LJ_HOME_FILE}' and trashed=false`,
+          fields: "files(id)", spaces: "drive", pageSize: 5,
+        });
+        __ljHomeFileId = (r.result.files || [])[0]?.id || "";
+        return __ljHomeFileId;
+      }
+      async function __ljHomePush() {
+        if (!(await __ljDriveWait(20000))) return;
+        const mae = await __ljMaemoolFolder();
+        if (!mae) return;
+        const data = Object.fromEntries(__ljHomeLoad());
+        let id = await __ljHomeFind(mae);
+        if (id) {
+          try { await __driveWriteSggFile(id, data); }
+          catch (e) { __ljHomeFileId = ""; throw e; } // 지워졌을 수 있다 — 다음엔 다시 찾는다
+        } else {
+          const j = await __driveUploadMultipart({ name: __LJ_HOME_FILE, parents: [mae], mimeType: "application/json" }, JSON.stringify(data), "application/json");
+          __ljHomeFileId = j?.id || "";
+        }
+        __ljHomeDirty(false);
+        console.log(`[lj] 등록부를 드라이브에 저장 (단지 ${Object.keys(data).length}개)`);
+      }
+      // 드라이브 사본을 받아 합친다. 있었으면 true.
+      async function __ljHomePull() {
+        const mae = await __ljMaemoolFolder();
+        if (!mae) return false;
+        const id = await __ljHomeFind(mae);
+        if (!id) return false;
+        const remote = await __driveReadSggFile(id);
+        const m = __ljHomeLoad();
+        if (__ljHomeIsDirty()) {
+          for (const [k, v] of Object.entries(remote || {})) if (!m.has(k)) m.set(k, String(v)); // 못 올린 변경이 있으면 합친다
+        } else {
+          m.clear();
+          for (const [k, v] of Object.entries(remote || {})) m.set(k, String(v)); // 다른 기기가 지운 것까지 따라간다
+        }
+        try { localStorage.setItem(__LJ_HOME_KEY, JSON.stringify(Object.fromEntries(m))); } catch (_) {}
+        return true;
+      }
+      // 드라이브 사본이 없을 때만 — maemool 의 시트를 전부 한 번 읽어 채운다.
+      async function __ljHomeWarm() {
+        const mae = await __ljMaemoolFolder();
+        if (!mae) return false;
+        const r = await gapi.client.drive.files.list({
+          q: `'${mae}' in parents and trashed=false and mimeType='application/vnd.google-apps.spreadsheet'`,
+          fields: "files(id,name)", spaces: "drive", pageSize: 200,
+        });
+        const codes = [];
+        for (const f of r.result.files || []) {
+          const mt = String(f.name || "").match(/_(\d{5})$/);
+          if (mt && !codes.includes(mt[1])) codes.push(mt[1]);
+        }
+        let bad = 0;
+        for (const c of codes) {
+          try { await __ljReadRegion({ sgg5: c }, false, false); } catch (e) { bad++; console.warn("[lj] 등록부 채우기 — 시트 읽기 실패(무시):", c, e?.message || e); }
+        }
+        console.log(`[lj] 단지→시트 등록부를 시트에서 채움: 시트 ${codes.length}개, 단지 ${__ljHomeLoad().size}개`);
+        return !bad;
+      }
+      let __ljHomeSessP = null;
+      function __ljHomeSession() {
+        if (__ljHomeSessP) return __ljHomeSessP;
+        __ljHomeSessP = (async () => {
+          try {
+            if (!(await __ljDriveWait(20000))) return;
+            let had = false;
+            try { had = await __ljHomePull(); } catch (e) { console.warn("[lj] 등록부 받기 실패(무시):", e?.message || e); return; }
+            if (!had) {
+              // 채우는 동안에는 올리지 않는다(반쯤 찬 파일이 올라가는 것을 막는다) — 다 읽은 뒤 한 번에 올린다
+              const ok = await __ljHomeWarm().catch(() => false);
+              __ljHomePulled = true;
+              if (ok) __ljHomeSchedulePush();   // 전체에서 처음 한 번 파일을 만든다
+            } else {
+              __ljHomePulled = true;
+              if (__ljHomeIsDirty()) __ljHomeSchedulePush();
+            }
+            try { localStorage.setItem(__LJ_HOME_AT_KEY, String(Date.now())); } catch (_) {}
+          } catch (e) { console.warn("[lj] 등록부 준비 실패(무시):", e?.message || e); __ljHomeSessP = null; }
+        })();
+        return __ljHomeSessP;
+      }
+      // 이 기기에 등록부가 전혀 없을 때만 준비될 때까지 기다린다(최대 25초). 있으면 뒤에서 확인한다.
+      async function __ljHomeReady() {
+        const p = __ljHomeSession();
+        let at = 0;
+        try { at = Number(localStorage.getItem(__LJ_HOME_AT_KEY)) || 0; } catch (_) {}
+        if (!at && !__ljHomeLoad().size) await Promise.race([p, new Promise((r) => setTimeout(r, 25000))]);
+      }
+
       // ── 자동채움 소스: apartmentData(목록) + apartmentDetailData(평형표) + apt.json(시군구) ──
       function __ljAptCtx(aptId) {
         const id = String(aptId);
@@ -35232,7 +35378,7 @@ body.cmp-open #map [data-apt-id],body.cmp-open #map [data-apt-id] *{-webkit-user
           buildYear: det?.입주시기 || (base?.year != null ? String(base.year) : ""),
           units: det?.총세대수 != null ? String(det.총세대수) : (base?.units != null ? String(base.units) : ""),
           types: Array.isArray(det?.타입정보) ? det.타입정보 : [],
-          sgg5: rg?.sgg5 || "",
+          sgg5: __ljHomeGet(id) || rg?.sgg5 || "", // 시트가 이미 있는 단지는 그 시트의 코드(개편 전 코드일 수 있다)
           sidoName: rg?.sidoName || "",
           sigunguName: rg?.sigunguName || "",
         };
@@ -36005,6 +36151,7 @@ body.cmp-open #map [data-apt-id],body.cmp-open #map [data-apt-id] *{-webkit-user
       async function __ljOpen(aptId) {
         try { if (typeof __loadAptIndexForSync === "function") await __loadAptIndexForSync(); } catch (_) {}
         __ljState.aptId = String(aptId);
+        await __ljHomeReady();
         __ljState.ctx = __ljAptCtx(aptId);
         // ⚠ sgg5 가 비면 **내려받기도 시트 찾기도 둘 다** 막혀서, 다른 기기의 기록이 하나도 안 보인다
         //   (2026-09-28: "찾는시군구: (모름)"). apt.json 인덱스에 늦게 들어오거나 그 단지가 빠져 있을 수 있어,
@@ -37910,7 +38057,8 @@ body.cmp-open #map [data-apt-id],body.cmp-open #map [data-apt-id] *{-webkit-user
       //   (대전 30110 · 대구 27140 · 인천 28140 · 부산 26170). 이름 끝의 시군구코드 5자리는
       //   전국 유일하므로 그것만 본다 (2026-09-28 사용자 확정, 옛 이름 호환은 걷어냈다).
       function __ljSheetNameOk(name, sgg5) {
-        return !!sgg5 && (String(name || "").endsWith("_" + String(sgg5)) || String(name || "").endsWith("_" + __sggCurrent(sgg5)) || String(name || "").endsWith("_" + __sggLegacy(sgg5)));
+        // 개편 전 코드의 시트는 변환표가 아니라 등록부(__ljHomeGet)가 ctx.sgg5 를 그 코드로 정해 주어 찾는다 (2026-12-13)
+        return !!sgg5 && String(name || "").endsWith("_" + String(sgg5));
       }
 
       /* ── maemool 폴더 (2026-09-28, 2026-09-29 고침) ──
@@ -38846,6 +38994,7 @@ body.cmp-open #map [data-apt-id],body.cmp-open #map [data-apt-id] *{-webkit-user
         __ljEnsureRecordGroup(sid, lay).catch((e) => console.warn("[lj] 기록 묶음 손질 실패(무시):", e?.message || e));
         const out = { at: Date.now(), sid, recs, why: "", layout: lay, headAt };
         __ljSheetCache.set(sgg5, out);
+        try { __ljHomeLearn(sgg5, recs.map((r) => r.aptId)); } catch (_) {} // 이 시트에 있는 단지를 등록부에 적는다
         __ljBadgeMemoSet(sgg5, recs); // 다음에 모달을 열면 이 숫자가 바로 뜬다
         __ljSpecSidSet(sgg5, sid);    // 다음 읽기는 이 id 로 미리 읽어 둔다(확인된 뒤에만 쓴다)
         console.log(`[lj] 시트 읽음 (${sgg5}): 매물 ${recs.length}건` + (skipped.length ? ` · 단지코드를 못 구해 건너뜀 ${skipped.length}개 [${skipped.slice(0, 5).join(", ")}]` : ""));
@@ -40620,7 +40769,7 @@ body.cmp-open #map [data-apt-id],body.cmp-open #map [data-apt-id] *{-webkit-user
           if (!coverSet) return true;
           const a = aptById(id);
           const c5 = String((a && a.sigungu) || "").slice(0, 5);
-          return !!(a && (coverSet.has(c5) || coverSet.has(__sggLegacy(c5)) || coverSet.has(__sggCurrent(c5))));
+          return !!(a && (coverSet.has(c5) || coverSet.has(__sggSheetLegacy(c5)) || coverSet.has(__sggCurrent(c5))));
         }
         function renderBar() {
           const t = $("raBarText"); if (t) t.textContent = `알림 단지 ${pending.size}개 선택 — 마커 왼쪽 체크박스(실거래 수집 지역 단지만)`;
