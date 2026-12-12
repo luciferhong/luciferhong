@@ -7610,6 +7610,39 @@
       // Ctrl+클릭으로 **여러 시군구를 고정**해 둘 수 있다(2026-09-22 사용자 요청).
       // 고정이 하나라도 있으면 마우스 호버는 무시하고 고정된 것만 밝게 둔다. 그냥 클릭하면 전부 풀린다.
       const __pinnedSgg = new Set();
+      // 광주·전남 행정통합(2026): 단지(apt.json)·fin 은 새 시군구 코드(12xxx), 경계·통계 데이터는 옛 코드(29xxx·46xxx).
+      // 데이터 파일은 그대로 두고 이 표로만 오간다. 경계 비교는 __sggLegacy, 단지·시트 쪽은 __sggCurrent 를 쓴다.
+      const __SGG_NEW2OLD = {"12210":"29110","12240":"29140","12270":"29155","12300":"29170","12330":"29200","12110":"46110","12130":"46130","12150":"46150","12170":"46170","12190":"46230","12710":"46710","12720":"46720","12730":"46730","12740":"46770","12750":"46780","12760":"46790","12770":"46800","12780":"46810","12790":"46820","12800":"46830","12810":"46840","12820":"46860","12830":"46870","12840":"46880","12850":"46890","12860":"46900","12870":"46910"};
+      const __SGG_OLD2NEW = Object.fromEntries(Object.entries(__SGG_NEW2OLD).map(([n, o]) => [o, n]));
+      function __sggLegacy(c) {
+        c = String(c || "").substring(0, 5);
+        return __SGG_NEW2OLD[c] || c;
+      }
+      function __sggCurrent(c) {
+        c = String(c || "").substring(0, 5);
+        return __SGG_OLD2NEW[c] || c;
+      }
+      // 인천 구 개편(2026-07): 경계 파일에는 옛 구(중·동·서)만 있다 → 보정표 sggOverride.json 으로 새 구에 다시 묶는다.
+      //   emd/adm 는 법정동·행정동 코드(통계 키)는 그대로 두고 properties.__sgg5 만 덧붙이며, sig 는 옛 구를 빼고 새 구 4개를 넣는다.
+      //   보정표는 _tools/_build_sgg_override.py 가 카카오맵 새 구 경계로 만든다.
+      let __SGG_OVR = null;
+      const __sggOvrReady = fetch("sggOverride.json").then((r) => (r.ok ? r.json() : null)).then((j) => { __SGG_OVR = j; }).catch(() => {});
+      function __sggOvrSig(features) {
+        if (!__SGG_OVR) return features;
+        const drop = new Set(__SGG_OVR.drop || []);
+        return features.filter((f) => !drop.has(String(f.properties?.sgg_cd || "").substring(0, 5))).concat(__SGG_OVR.sig || []);
+      }
+      function __sggOvrStamp(list, kind) {
+        const m = __SGG_OVR && __SGG_OVR[kind];
+        if (!m) return;
+        for (const f of list) {
+          const p = f.properties || (f.properties = {});
+          const s = m[kind === "emd" ? getEmdCodeFromProps(p) : getAdmCodeFromProps(p)];
+          if (s) p.__sgg5 = s;
+        }
+      }
+      const __emdSgg5 = (p) => p.__sgg5 || getEmdCodeFromProps(p).substring(0, 5);
+      const __admSgg5 = (p) => p.__sgg5 || getAdmCodeFromProps(p).substring(0, 5);
       // 확대해도 시군구 경계만 보는 **1회성 고정**(2026-09-22 사용자 요청). 저장하지 않고,
       // 법정동경계·행정동경계 체크가 바뀌면 자동으로 풀린다. 고정 중에는 읍면동·행정동 경계를 그리지 않는다.
       // 경계단위 셀렉트: 자동(줌 13~14 시군구 / 15+ 읍면동) ↔ 시군구(확대해도 시군구만, 읍면동 숨김)
@@ -7864,7 +7897,7 @@
         let down = null;
         document.addEventListener("mousedown", (ev) => { down = { x: ev.clientX, y: ev.clientY }; }, true);
         document.addEventListener("click", (ev) => {
-          if (!__hlOn() || !window.map || window.map.getZoom() <= 12) return;
+          if (!__hlOn() || !window.map || window.map.getZoom() <= 11) return;
           if (down && Math.hypot(ev.clientX - down.x, ev.clientY - down.y) > 5) return;   // 드래그였다
           const mapEl = document.getElementById("map");
           if (!mapEl || !mapEl.contains(ev.target)) return;
@@ -7896,7 +7929,7 @@
           try { drawBoundaryCanvas(); } catch (e) {}
         };
         const process = () => {
-          if (!__hoverPt || !window.map || !__hlOn() || window.map.getZoom() <= 12) { setHover(null); return; }
+          if (!__hoverPt || !window.map || !__hlOn() || window.map.getZoom() <= 11) { setHover(null); return; }
           const r = mapEl.getBoundingClientRect();
           const ox = __hoverPt.x - r.left, oy = __hoverPt.y - r.top;
           if (ox < 0 || oy < 0 || ox > r.width || oy > r.height) { setHover(null); return; }   // 지도 밖
@@ -7998,7 +8031,7 @@
         const adminOn = isAdminBoundaryCheckboxOn();
         const z = window.map.getZoom();
 
-        if (z <= 12 || (!boundaryOn && !adminOn)) {
+        if (z <= 11 || (!boundaryOn && !adminOn)) {
           clearBoundaryCanvas();
           return;
         }
@@ -8073,11 +8106,11 @@
         const done3d = () => { __bnd3d = g3; __bnd3dApply(); if (g3) __bnd3dDrawLabels(); };
 
         const _selCodes5 = selectedSigunguSet.size > 0
-          ? new Set([...selectedSigunguSet].map((c) => String(c).substring(0, 5)))
+          ? new Set([...selectedSigunguSet].map((c) => __sggLegacy(c)))
           : null;
 
         // ── SIG (줌 13~14, 또는 [시군구 고정] 켠 동안 전 줌) ────────────
-        if (z > 12 && (z <= 14 || __sigLockOn())) {
+        if (z > 11 && (z <= 12 || __sigLockOn())) {
           if (!sigPrepared) return;
           const isAdminStyle = adminOn && !boundaryOn;
           const lineColor = isAdminStyle ? "#1e40af" : "#000000";
@@ -8121,24 +8154,24 @@
         }
 
         // ── EMD (줌 15+, 법정동 ON) ──────────────────────────────────
-        if (boundaryOn && z >= 15 && !__sigLockOn()) {
+        if (boundaryOn && z >= 13 && !__sigLockOn()) {
           if (!emdPrepared || !emdPopulationMap) return;
 
           // 비선택 먼저 → 선택(핑크) 나중에 그려서 핑크가 항상 위
           // 호버 시군구 스포트라이트 (2026-09-22 사용자 요청)
-          if (__hlOn()) __dimOutsideHover(ctx, toXY, bounds, w, h, emdPrepared, (f) => getEmdCodeFromProps(f.properties));
+          if (__hlOn()) __dimOutsideHover(ctx, toXY, bounds, w, h, emdPrepared, (f) => __emdSgg5(f.properties));
           const __keep = g3 ? null : __hlKeepSet(); // 하이라이트된 구역만 테두리를 굵게
 
           ctx.globalAlpha = 0.9;
           for (const f of emdPrepared) {
             if (!vis(f)) continue;
-            const code5 = getEmdCodeFromProps(f.properties).substring(0, 5);
+            const code5 = __emdSgg5(f.properties);
             if (_selCodes5 && _selCodes5.has(code5)) continue;
             _drawFeatureOnCanvas(ctx, toXY, f.geometry, false, "#000000", __keep && __keep.has(code5) ? 2.4 : 1);
           }
           for (const f of emdPrepared) {
             if (!vis(f)) continue;
-            const code5 = getEmdCodeFromProps(f.properties).substring(0, 5);
+            const code5 = __emdSgg5(f.properties);
             if (!(_selCodes5 && _selCodes5.has(code5))) continue;
             _drawFeatureOnCanvas(ctx, toXY, f.geometry, true, "#000000", __keep && __keep.has(code5) ? 2.4 : 1);
           }
@@ -8161,24 +8194,24 @@
         }
 
         // ── ADM (줌 15+, 행정동 ON) ──────────────────────────────────
-        if (adminOn && z >= 15 && !__sigLockOn()) {
+        if (adminOn && z >= 13 && !__sigLockOn()) {
           if (!admPrepared || !admPopulationMap) return;
 
           // 호버 시군구 스포트라이트 (행정동 경계에도 적용, 2026-09-22 사용자 요청)
-          if (__hlOn()) __dimOutsideHover(ctx, toXY, bounds, w, h, admPrepared, (f) => getAdmCodeFromProps(f.properties));
+          if (__hlOn()) __dimOutsideHover(ctx, toXY, bounds, w, h, admPrepared, (f) => __admSgg5(f.properties));
           const __keep = g3 ? null : __hlKeepSet(); // 하이라이트된 구역만 테두리를 굵게
 
           // 비선택 먼저 → 선택(핑크) 나중에 그려서 핑크가 항상 위
           ctx.globalAlpha = 0.9;
           for (const f of admPrepared) {
             if (!vis(f)) continue;
-            const code5 = getAdmCodeFromProps(f.properties).substring(0, 5);
+            const code5 = __admSgg5(f.properties);
             if (_selCodes5 && _selCodes5.has(code5)) continue;
             _drawFeatureOnCanvas(ctx, toXY, f.geometry, false, "#1e40af", __keep && __keep.has(code5) ? 2.4 : 1);
           }
           for (const f of admPrepared) {
             if (!vis(f)) continue;
-            const code5 = getAdmCodeFromProps(f.properties).substring(0, 5);
+            const code5 = __admSgg5(f.properties);
             if (!(_selCodes5 && _selCodes5.has(code5))) continue;
             _drawFeatureOnCanvas(ctx, toXY, f.geometry, true, "#1e40af", __keep && __keep.has(code5) ? 2.4 : 1);
           }
@@ -8336,7 +8369,9 @@
       // 이름은 옛날 그대로지만 이제 '한 번'이 아니다 — 부를 때마다 **지금 화면**의 상자를 받아 보탠다.
       async function loadEmdBoundaryOnce(pad) {
         if (!emdPrepared) emdPrepared = [];
+        await __sggOvrReady;
         await __bgLoadView("emd", (list) => {
+          __sggOvrStamp(list, "emd");
           for (const f of list) emdPrepared.push(f);
         }, pad);
       }
@@ -8376,7 +8411,9 @@
       // 이름은 옛날 그대로지만 이제 '한 번'이 아니다 — 부를 때마다 **지금 화면**의 격자 상자를 받아 보탠다(위 __bgLoadView).
       async function loadAdmBoundaryOnce(pad) {
         if (!admPrepared) admPrepared = [];
+        await __sggOvrReady;
         await __bgLoadView("adm", (list) => {
+          __sggOvrStamp(list, "adm");
           for (const f of list) admPrepared.push(f);
         }, pad);
         admLoaded = true;
@@ -8488,8 +8525,8 @@
       function shouldShowAdminBoundary() {
         if (!isAdminBoundaryCheckboxOn()) return false;
         if (!window.map) return false;
-        // ✅ 법정동경계처럼: 줌 15 이상에서만 표시
-        return window.map.getZoom() >= 15;
+        // ✅ 법정동경계처럼: 줌 13 이상에서만 표시
+        return window.map.getZoom() >= 13;
       }
 
       function redrawAdmByBounds() {
@@ -8562,7 +8599,7 @@
       function shouldShowEmdBoundary() {
         if (!isBoundaryCheckboxOn()) return false;
         if (!window.map) return false;
-        return window.map.getZoom() >= 15;
+        return window.map.getZoom() >= 13;
       }
 
       function redrawEmdByBounds() {
@@ -8628,12 +8665,13 @@
 
         const parts = SIG_GEOJSON_PARTS;
         const results = await Promise.all(parts.map((p) => fetchWithETagCache(p)));
+        await __sggOvrReady;
 
         // Merge FeatureCollections
         const merged = { type: "FeatureCollection", features: [] };
         for (const fc of results) {
           if (fc && fc.type === "FeatureCollection" && Array.isArray(fc.features)) {
-            merged.features.push(...fc.features);
+            merged.features.push(...__sggOvrSig(fc.features));
           }
         }
 
@@ -8676,28 +8714,28 @@
         const boundaryOn = isBoundaryCheckboxOn();
         const adminOn = isAdminBoundaryCheckboxOn();
 
-        if (z <= 12 || (!boundaryOn && !adminOn)) {
+        if (z <= 11 || (!boundaryOn && !adminOn)) {
           clearBoundaryCanvas();
           return;
         }
 
         // 필요한 데이터 로드 후 canvas 렌더링
         const loaders = [];
-        if (z > 12 && (z <= 14 || __sigLockOn()) && (boundaryOn || adminOn)) {
+        if (z > 11 && (z <= 12 || __sigLockOn()) && (boundaryOn || adminOn)) {
           sigStyleMode = adminOn && !boundaryOn ? "admin" : "default";
           loaders.push(
             loadSigBoundaryOnce()
               .then(() => { try { prepareSigPreparedOnce(); } catch (e) {} })
           );
         }
-        if (z >= 15 && boundaryOn && !__sigLockOn()) {
+        if (z >= 13 && boundaryOn && !__sigLockOn()) {
           loaders.push(
             loadEmdBoundaryOnce()
               .then(() => { try { prepareEmdPreparedOnce(); } catch (e) {} })
               .then(() => loadEmdPopulationOnce())
           );
         }
-        if (z >= 15 && adminOn && !__sigLockOn()) {
+        if (z >= 13 && adminOn && !__sigLockOn()) {
           loaders.push(
             loadAdmBoundaryOnce()
               .then(() => { try { prepareAdmPreparedOnce(); } catch (e) {} })
@@ -8724,7 +8762,7 @@
 
       // 지금 화면 사방으로 화면 한 장씩 법정동·행정동 상자를 미리 받아 둔다(그리지는 않음 — 옮겨 갔을 때 바로 그리게)
       function __bgPrefetchAround() {
-        if (!window.map || window.map.getZoom() < 15 || __sigLockOn()) return;
+        if (!window.map || window.map.getZoom() < 13 || __sigLockOn()) return;
         if (isBoundaryCheckboxOn()) loadEmdBoundaryOnce(1.0).catch(() => {});
         if (isAdminBoundaryCheckboxOn()) loadAdmBoundaryOnce(1.0).catch(() => {});
       }
@@ -10680,22 +10718,25 @@
         const s = window.__schoolById?.get(id);
         const sgg5 = String(s?.cortarNo || "").slice(0, 5);
         if (sgg5.length !== 5) return [];
-        let p = __schoolZoneFiles.get(sgg5);
-        if (!p) {
-          p = fetchWithETagCache("schoolZones/" + sgg5 + ".json")
-            .then((m) => {
-              if (!window.schoolZoneMap) window.schoolZoneMap = new Map();
-              for (const [k, v] of Object.entries(m || {})) {
-                if (!window.schoolZoneMap.has(k)) window.schoolZoneMap.set(k, normalizeVertexLists(v));
-              }
-            })
-            .catch((e) => {
-              __schoolZoneFiles.delete(sgg5);
-              console.warn("[배정범위] " + sgg5 + " 받기 실패:", e?.message || e);
-            });
-          __schoolZoneFiles.set(sgg5, p);
+        // 광주·전남 통합: 새 코드(12xxx)와 옛 코드(29·46xxx) 파일이 섞여 있어 둘 다 받는다
+        for (const code of new Set([sgg5, __sggLegacy(sgg5)])) {
+          let p = __schoolZoneFiles.get(code);
+          if (!p) {
+            p = fetchWithETagCache("schoolZones/" + code + ".json")
+              .then((m) => {
+                if (!window.schoolZoneMap) window.schoolZoneMap = new Map();
+                for (const [k, v] of Object.entries(m || {})) {
+                  if (!window.schoolZoneMap.has(k)) window.schoolZoneMap.set(k, normalizeVertexLists(v));
+                }
+              })
+              .catch((e) => {
+                __schoolZoneFiles.delete(code);
+                console.warn("[배정범위] " + code + " 받기 실패:", e?.message || e);
+              });
+            __schoolZoneFiles.set(code, p);
+          }
+          await p;
         }
-        await p;
         return window.schoolZoneMap?.get(id) || [];
       }
 
@@ -15013,7 +15054,7 @@ const originalBase64 = event.target.result;
       function isPointInSelectedSigungu(lat, lng) {
         if (selectedSigunguSet.size === 0) return true;
         if (!sigGeojsonRaw || !sigGeojsonRaw.features) return true;
-        const selectedCodes5 = new Set([...selectedSigunguSet].map((c) => String(c).substring(0, 5)));
+        const selectedCodes5 = new Set([...selectedSigunguSet].map((c) => __sggLegacy(c)));
         const matchingFeatures = sigGeojsonRaw.features.filter((f) =>
           selectedCodes5.has(String(f.properties.sgg_cd))
         );
@@ -15022,7 +15063,7 @@ const originalBase64 = event.target.result;
       // 배치 판별용: matchingFeatures를 1회만 계산하고 클로저로 반환
       function _makeSigunguChecker() {
         if (selectedSigunguSet.size === 0 || !sigGeojsonRaw?.features) return () => true;
-        const codes5 = new Set([...selectedSigunguSet].map((c) => String(c).substring(0, 5)));
+        const codes5 = new Set([...selectedSigunguSet].map((c) => __sggLegacy(c)));
         const features = sigGeojsonRaw.features.filter((f) => codes5.has(String(f.properties.sgg_cd)));
         return (lat, lng) => features.some((f) => pointInMultiPolygon(lat, lng, f.geometry));
       }
@@ -20692,7 +20733,7 @@ const originalBase64 = event.target.result;
 
       // ── SIDO/시군구 코드 정규화 유틸 ──
       const __SYNC_SIDO_CODE_NAME_MAP = {
-        '11': '서울특별시', '26': '부산광역시', '27': '대구광역시',
+        '11': '서울특별시', '12': '전남광주시', '26': '부산광역시', '27': '대구광역시',
         '28': '인천광역시', '29': '광주광역시', '30': '대전광역시',
         '31': '울산광역시', '36': '세종특별자치시', '41': '경기도',
         '42': '강원특별자치도', '43': '충청북도', '44': '충청남도',
@@ -20894,7 +20935,8 @@ const originalBase64 = event.target.result;
             const r = await fetch(p, { cache: 'no-store' });
             if (!r.ok) throw new Error(`HTTP ${r.status}`);
             let fc = await r.json();
-            for (const f of (fc?.features || [])) {
+            await __sggOvrReady;
+            for (const f of __sggOvrSig(fc?.features || [])) {
               const geom = f?.geometry;
               if (!geom) continue;
               const bbox = __syncBbox(geom);
@@ -31389,7 +31431,7 @@ const originalBase64 = event.target.result;
       //   런타임에 apt.json 의 sidoNm 으로 덮어써져 '인천시'·'부산시'·'전남광주시' 같은
       //   비표준 이름이 들어간다(2026-09-26 실측: 8곳 중 6곳이 틀리게 나왔다).
       const __BC_SIDO = {
-        "11": "서울특별시", "26": "부산광역시", "27": "대구광역시", "28": "인천광역시",
+        "11": "서울특별시", "12": "전남광주시", "26": "부산광역시", "27": "대구광역시", "28": "인천광역시",
         "29": "광주광역시", "30": "대전광역시", "31": "울산광역시", "36": "세종특별자치시",
         "41": "경기도", "42": "강원특별자치도", "43": "충청북도", "44": "충청남도",
         "45": "전북특별자치도", "46": "전라남도", "47": "경상북도", "48": "경상남도",
@@ -31408,6 +31450,13 @@ const originalBase64 = event.target.result;
         "4128": "고양시", "4146": "용인시", "4159": "화성시", "4311": "청주시", "4413": "천안시",
         "4511": "전주시", "4711": "포항시", "4812": "창원시", "5211": "전주시",
       };
+
+      // 전남광주 통합: 경계 파일의 옛 시도코드(29 광주·46 전남)는 새 이름 '전남광주시'(12)로 보여준다
+      function __bcSidoNm(p2) {
+        p2 = String(p2 || "").substring(0, 2);
+        if (p2 === "29" || p2 === "46") p2 = "12";
+        return __BC_SIDO[p2] || "";
+      }
 
       function __bcCleanSgg(nm, code) {
         const s = String(nm || "").trim();
@@ -31441,13 +31490,13 @@ const originalBase64 = event.target.result;
         if (!code5 || code5.length < 5) return "";
         try {
           for (const f of sigPrepared || []) {
-            if (String(f.properties?.sgg_cd || "").substring(0, 5) === code5) return __bcCleanSgg(f.properties.sgg_nm, code5);
+            if (String(f.properties?.sgg_cd || "").substring(0, 5) === __sggLegacy(code5)) return __bcCleanSgg(f.properties.sgg_nm, code5);
           }
           for (const f of (sigGeojsonRaw && sigGeojsonRaw.features) || []) {
-            if (String(f.properties?.sgg_cd || "").substring(0, 5) === code5) return __bcCleanSgg(f.properties.sgg_nm, code5);
+            if (String(f.properties?.sgg_cd || "").substring(0, 5) === __sggLegacy(code5)) return __bcCleanSgg(f.properties.sgg_nm, code5);
           }
           for (const f of admPrepared || []) {
-            if (String(f.properties?.sgg || "").substring(0, 5) === code5) return __bcCleanSgg(f.properties.sggnm, code5);
+            if (!f.properties?.__sgg5 && String(f.properties?.sgg || "").substring(0, 5) === __sggLegacy(code5)) return __bcCleanSgg(f.properties.sggnm, code5);
           }
         } catch (e) {}
         // 드라이브 동기화용 인덱스가 올라와 있으면 그것도 본다(법정동만 로드된 경우의 폴백)
@@ -31486,7 +31535,7 @@ const originalBase64 = event.target.result;
           if (!found) {
             scan((sigGeojsonRaw && sigGeojsonRaw.features) || [], (f) => f.properties?.sgg_cd, (f) => f.geometry);
           }
-          if (!found) scan(admPrepared, (f) => f.properties?.sgg, (f) => f.geometry);
+          if (!found) scan(admPrepared, (f) => f.properties?.__sgg5 || f.properties?.sgg, (f) => f.geometry);
         } catch (e) {}
         if (!found) return null;
         return new naver.maps.LatLngBounds(new naver.maps.LatLng(minY, minX), new naver.maps.LatLng(maxY, maxX));
@@ -31502,7 +31551,7 @@ const originalBase64 = event.target.result;
         try {
           for (const f of sigPrepared || []) add(f.properties?.sgg_cd, f.properties?.sgg_nm);
           for (const f of (sigGeojsonRaw && sigGeojsonRaw.features) || []) add(f.properties?.sgg_cd, f.properties?.sgg_nm);
-          for (const f of admPrepared || []) add(f.properties?.sgg, f.properties?.sggnm);
+          for (const f of admPrepared || []) if (!f.properties?.__sgg5) add(f.properties?.sgg, f.properties?.sggnm); // 보정표로 새 구에 옮긴 행정동은 옛 이름이라 건너뜀
         } catch (e) {}
         return m;
       }
@@ -31635,16 +31684,16 @@ const originalBase64 = event.target.result;
           const seen = new Map(); // 시도명 → 대표 코드2 (강원 42/51 처럼 코드가 둘인 곳 합치기)
           for (const cd of all.keys()) {
             const p = cd.substring(0, 2);
-            const nm = __BC_SIDO[p];
+            const nm = __bcSidoNm(p);
             if (nm && !seen.has(nm)) seen.set(nm, p);
           }
           items = [...seen.entries()]
-            .map(([nm, p]) => ({ code: p, name: nm, cur: p === cur.substring(0, 2) }))
+            .map(([nm, p]) => ({ code: p, name: nm, cur: nm === __bcSidoNm(cur) }))
             .sort((a, b) => a.code.localeCompare(b.code)); // 코드순 = 서울→광역시→도 행정 순서
         } else {
-          const p = cur.substring(0, 2);
+          const curSido = __bcSidoNm(cur);
           items = [...all.entries()]
-            .filter(([cd]) => cd.startsWith(p))
+            .filter(([cd]) => __bcSidoNm(cd) === curSido)
             .map(([cd, nm]) => ({ code: cd, name: nm, cur: cd === cur }))
             .sort((a, b) => a.name.localeCompare(b.name, "ko"));
         }
@@ -31904,7 +31953,7 @@ const originalBase64 = event.target.result;
       // 코드(5자리 시군구 또는 2자리 시도)로 라벨을 그린다
       function __bcRender(code) {
         const el = __bcBuild();
-        const sido = __BC_SIDO[String(code).substring(0, 2)] || "";
+        const sido = __bcSidoNm(code);
         let sgg = __bcSggName(code);
         if (sgg === sido) sgg = ""; // 세종처럼 시도=시군구인 곳은 한 번만 적는다
         const key = sido + "|" + sgg;
@@ -37861,7 +37910,7 @@ body.cmp-open #map [data-apt-id],body.cmp-open #map [data-apt-id] *{-webkit-user
       //   (대전 30110 · 대구 27140 · 인천 28140 · 부산 26170). 이름 끝의 시군구코드 5자리는
       //   전국 유일하므로 그것만 본다 (2026-09-28 사용자 확정, 옛 이름 호환은 걷어냈다).
       function __ljSheetNameOk(name, sgg5) {
-        return !!sgg5 && String(name || "").endsWith("_" + String(sgg5));
+        return !!sgg5 && (String(name || "").endsWith("_" + String(sgg5)) || String(name || "").endsWith("_" + __sggCurrent(sgg5)) || String(name || "").endsWith("_" + __sggLegacy(sgg5)));
       }
 
       /* ── maemool 폴더 (2026-09-28, 2026-09-29 고침) ──
@@ -40570,7 +40619,8 @@ body.cmp-open #map [data-apt-id],body.cmp-open #map [data-apt-id] *{-webkit-user
         function covered(id) {
           if (!coverSet) return true;
           const a = aptById(id);
-          return !!(a && coverSet.has(String(a.sigungu || "").slice(0, 5)));
+          const c5 = String((a && a.sigungu) || "").slice(0, 5);
+          return !!(a && (coverSet.has(c5) || coverSet.has(__sggLegacy(c5)) || coverSet.has(__sggCurrent(c5))));
         }
         function renderBar() {
           const t = $("raBarText"); if (t) t.textContent = `알림 단지 ${pending.size}개 선택 — 마커 왼쪽 체크박스(실거래 수집 지역 단지만)`;
