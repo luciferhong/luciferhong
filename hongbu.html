@@ -4927,7 +4927,7 @@
               <label class="tb-seg-b"><input type="checkbox" id="toggleBlankMap" />백지도</label>
               <label class="tb-seg-b"><input type="checkbox" id="toggleSatelliteMap" />위성</label>
               <label class="tb-seg-b"><input type="checkbox" id="toggleTerrainMap" />지형</label>
-              <label class="tb-seg-b"><input type="checkbox" id="toggleCadastralMap" />지적편집도</label>
+              <label class="tb-seg-b"><input type="checkbox" id="toggleCadastralMap" />용도지역</label>
               <label class="tb-seg-b"><input type="checkbox" id="toggleStreetView" />거리뷰</label>
             </span>
           </div>
@@ -6177,21 +6177,218 @@
       // - 백지도(toggleBlankMap)와 상호배타
       // - 둘 다 OFF면 기본지도(기존 동작)
       // ==============================
-      let __cadastralLayer = null;
-      function __ensureCadastralLayer() {
-        if (!__cadastralLayer && window.naver && naver.maps && typeof naver.maps.CadastralLayer === "function") {
-          __cadastralLayer = new naver.maps.CadastralLayer();
+      // 2026-12-13 사용자: 지적편집도 메뉴가 네이버 지적편집도 대신 '용도지역'(국토교통부·브이월드 내려받은 자료, A1 /pub/zoning 타일)을 보여준다.
+      // 캔버스 한 장에 색 면+글자를 그린다(줌 14 이상). 캔버스는 지도 마커 층 바로 아래(오버레이 층)에 끼워 마커가 색에 가려지지 않게 한다.
+      // 상세·갱신 절차: claude_docs/zoning.md
+      const __zn = (() => {
+        const BASE = "https://sise-cloud.luciferhong.com/pub/zoning/";
+        const MINZ = 14;
+        const ZCODE = {
+          UQA110: ["전용주거", "#fff176"], UQA111: ["1종전용주거", "#fff59d"], UQA112: ["2종전용주거", "#ffee58"],
+          UQA120: ["일반주거", "#ffd54f"], UQA121: ["1종일반주거", "#ffe082"], UQA122: ["2종일반주거", "#ffca28"], UQA123: ["3종일반주거", "#ffa726"],
+          UQA130: ["준주거", "#ff7043"],
+          UQA200: ["상업", "#ef5350"], UQA210: ["중심상업", "#e53935"], UQA220: ["일반상업", "#ef5350"], UQA230: ["근린상업", "#f48fb1"], UQA240: ["유통상업", "#f06292"],
+          UQA300: ["공업", "#9575cd"], UQA310: ["전용공업", "#7e57c2"], UQA320: ["일반공업", "#9575cd"], UQA330: ["준공업", "#b39ddb"],
+          UQA400: ["녹지", "#8bc34a"], UQA410: ["보전녹지", "#2e7d32"], UQA420: ["생산녹지", "#7cb342"], UQA430: ["자연녹지", "#aed581"],
+          UQA01X: ["도시지역(미세분)", "#cfd8dc"], UQA999: ["기타", "#cccccc"]
+        };
+        const mercY = lat => Math.log(Math.tan(Math.PI / 4 + lat * Math.PI / 360));
+        let ON = false, IDX = null, idxTried = false, seq = 0, cv = null, mapEl = null, host = null, attr = null;
+        let zFeats = [], zOrder = [], zCands = [], viewOv = null, curView = null, zAnim = 0, raf = 0, dragRaf = 0, idleT = 0, hooked = false;
+        const lodCache = new Map();
+
+        function mount() {   // 오버레이 층(마커 아래·타일 위)에 캔버스를 둔다. 구조가 다르면 지도 위에 얹는다.
+          const m = window.map;
+          if (!m) return false;
+          const el = m.getElement();
+          let sub = null;
+          try {   // 자식 3개의 z-index 가 0·1·100 인 층 묶음을 찾아 가운데(도형 층, z=1)에 끼운다 — 마커는 z=100 층
+            if (host && host.isConnected && mapEl === el && host.parentElement && host.parentElement.contains(cv)) sub = host;
+            else for (const d of el.getElementsByTagName("div")) {
+              if (d.children.length !== 3) continue;
+              if ([...d.children].map(c => getComputedStyle(c).zIndex).join() === "0,1,100") { sub = d.children[1]; break; }
+            }
+          } catch (e) {}
+          if (cv && cv.isConnected && mapEl === el && host === (sub || el)) return true;
+          if (cv) cv.remove();
+          cv = document.createElement("canvas");
+          cv.style.cssText = "position:absolute;pointer-events:none;z-index:" + (sub ? "-1" : "5") + ";";   // 오버레이 층 안에서 가장 아래(그 층의 다른 도형·마커보다 밑)
+          mapEl = el; host = sub || el;
+          host.insertBefore(cv, host.firstChild);
+          return true;
         }
-        return __cadastralLayer;
-      }
-      function __setCadastralLayer(on) {
-        try {
-          const layer = __ensureCadastralLayer();
-          if (!layer) return;
-          layer.setMap(on ? window.map : null);
-        } catch (e) {
-          console.warn("CadastralLayer toggle failed:", e);
+        function view() {
+          const bd = window.map.getBounds(), sw = bd.getSW(), ne = bd.getNE();
+          return { W: sw.lng(), wd: ne.lng() - sw.lng(), myN: mercY(ne.lat()), hd: mercY(ne.lat()) - mercY(sw.lat()) };
         }
+        function draw() {
+          if (!ON || !mount()) return;
+          const w = mapEl.clientWidth, h = mapEl.clientHeight, dpr = window.devicePixelRatio || 1;
+          if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+          cv.style.width = w + "px"; cv.style.height = h + "px";
+          const mr = mapEl.getBoundingClientRect(), hr = host.getBoundingClientRect();   // 층이 끌기로 움직여도 지도 영역에 맞춘다
+          cv.style.left = (mr.left - hr.left) + "px"; cv.style.top = (mr.top - hr.top) + "px";
+          const ctx = cv.getContext("2d");
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, w, h);
+          if (!zFeats.length || window.map.getZoom() < MINZ) return;
+          const v = viewOv || view();
+          curView = v;
+          const W = v.W, E = v.W + v.wd, myN = v.myN, myS = v.myN - v.hd;
+          const unY = y => (2 * Math.atan(Math.exp(y)) - Math.PI / 2) * 180 / Math.PI, S = unY(myS), N = unY(myN);
+          const sx = w / v.wd, sy = h / v.hd;
+          ctx.lineWidth = 0.8; ctx.strokeStyle = "rgba(0,0,0,0.45)"; ctx.lineJoin = "round";
+          for (const f of zOrder) {
+            const b = f.b;
+            if (b[2] < W || b[0] > E || b[3] < S || b[1] > N) continue;
+            if ((b[2] - b[0]) * sx < 0.7 && (mercY(b[3]) - mercY(b[1])) * sy < 0.7) continue;
+            ctx.beginPath();
+            for (const poly of f.polys) for (const r of poly) {
+              ctx.moveTo((r[0] - W) * sx, (myN - r[1]) * sy);
+              for (let i = 2; i < r.length; i += 2) ctx.lineTo((r[i] - W) * sx, (myN - r[i + 1]) * sy);
+              ctx.closePath();
+            }
+            // 구 전체를 덮는 바탕 면을 먼저 그리고 구체적 용도지역은 아래를 지운 뒤 칠해 반투명이 겹쳐 진해지지 않게 한다
+            if (!f.base) { ctx.globalCompositeOperation = "destination-out"; ctx.fillStyle = "#000"; ctx.fill("evenodd"); ctx.globalCompositeOperation = "source-over"; }
+            ctx.fillStyle = f.fill; ctx.fill("evenodd"); ctx.stroke();
+          }
+          ctx.font = 'bold 13px "Malgun Gothic", sans-serif'; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+          ctx.lineWidth = 3; ctx.strokeStyle = "#fff"; ctx.lineJoin = "round";
+          const placed = [];
+          for (const c of zCands) {
+            const px = (c.x - W) * sx, py = (myN - c.y) * sy;
+            if (px < 0 || px > w || py < 0 || py > h) continue;
+            const tw = ctx.measureText(c.text).width + 6, th = 16;
+            if (c.dx * sx < tw * 0.8 || c.dy * sy < th) continue;
+            const r = [px - tw / 2, py - th / 2, px + tw / 2, py + th / 2];
+            if (placed.some(q => r[0] < q[2] && r[2] > q[0] && r[1] < q[3] && r[3] > q[1])) continue;
+            placed.push(r);
+            ctx.strokeText(c.text, px, py); ctx.fillStyle = "#111"; ctx.fillText(c.text, px, py);
+          }
+        }
+        const sched = () => { if (ON && !raf) raf = requestAnimationFrame(() => { raf = 0; draw(); }); };
+
+        function prep(raw) {
+          const feats = [], cands = [];
+          for (const f of raw) {
+            const z = ZCODE[f.c] || ["기타", "#cccccc"];
+            const rgb = parseInt(z[1].slice(1), 16);
+            const polys = f.p.map(poly => poly.map(ring => {
+              const a = new Float64Array(ring.length);
+              for (let i = 0; i < ring.length; i += 2) { a[i] = ring[i]; a[i + 1] = mercY(ring[i + 1]); }
+              return a;
+            }));
+            feats.push({ b: f.b, polys, base: /^UQA(01|999|500|000)/.test(f.c), fill: `rgba(${rgb >> 16},${(rgb >> 8) & 255},${rgb & 255},0.5)` });
+            let best = null;   // 글자 자리: 가장 큰 고리 안쪽의 가장 긴 가로 구간 한가운데(오목한 면도 면 안에 놓인다)
+            for (const poly of polys) {
+              const r = poly[0]; let a = 0, y0 = 1e9, y1 = -1e9;
+              for (let i = 0; i + 3 < r.length; i += 2) a += r[i] * r[i + 3] - r[i + 2] * r[i + 1];
+              for (let i = 0; i < r.length; i += 2) { y0 = Math.min(y0, r[i + 1]); y1 = Math.max(y1, r[i + 1]); }
+              if (!a) continue;
+              const area = Math.abs(a / 2);
+              if (best && area <= best.area) continue;
+              let seg = null;
+              for (let k = 1; k <= 11; k++) {
+                const yy = y0 + (y1 - y0) * k / 12, xs = [];
+                for (const rg of poly) for (let i = 0, n = rg.length; i < n; i += 2) {
+                  const j = (i + 2) % n, ya = rg[i + 1], yb = rg[j + 1];
+                  if ((ya <= yy) !== (yb <= yy)) xs.push(rg[i] + (yy - ya) / (yb - ya) * (rg[j] - rg[i]));
+                }
+                xs.sort((p, q) => p - q);
+                for (let m = 0; m + 1 < xs.length; m += 2) { const len = xs[m + 1] - xs[m]; if (!seg || len > seg.len) seg = { len, x: (xs[m] + xs[m + 1]) / 2, y: yy }; }
+              }
+              if (seg) best = { area, x: seg.x, y: seg.y, dx: seg.len, dy: y1 - y0, text: z[0] };
+            }
+            if (best) cands.push(best);
+          }
+          cands.sort((a, b) => b.area - a.area);
+          return { feats, cands };
+        }
+        async function loadTiles(bounds) {
+          const z = window.map.getZoom(), lod = z <= 13 ? 0 : (z <= 15 ? 1 : 2);
+          const sw = bounds.getSW(), ne = bounds.getNE(), W = sw.lng(), S = sw.lat(), E = ne.lng(), N = ne.lat();
+          const hit = b => b[0] < E && b[2] > W && b[1] < N && b[3] > S;
+          const files = Object.entries(IDX.sgg).filter(([k, v]) => hit(v.b)).map(([k]) => k);
+          if (lodCache.size > 60) lodCache.clear();
+          const out = [];
+          await Promise.all(files.map(async k => {
+            const key = lod + "/" + k;
+            let d = lodCache.get(key);
+            if (!d) { d = await (await fetch(BASE + "lod" + lod + "/" + k + ".json")).json(); lodCache.set(key, d); }
+            for (const f of d) if (hit(f.b)) out.push(f);
+          }));
+          return out;
+        }
+        function clearAll() { zFeats = []; zOrder = []; zCands = []; draw(); }
+        async function load() {
+          if (!ON) return;
+          const my = ++seq, m = window.map;
+          if (m.getZoom() < MINZ) { clearAll(); return; }
+          try {
+            if (!IDX && !idxTried) { idxTried = true; IDX = await (await fetch(BASE + "index.json")).json(); }
+            if (!IDX || !ON || my !== seq) return;
+            const bd = m.getBounds(), sw = bd.getSW(), ne = bd.getNE();
+            const dx = (ne.lng() - sw.lng()) * 0.3, dy = (ne.lat() - sw.lat()) * 0.3;   // 화면 바깥도 조금 미리 받아 끌 때 비지 않게
+            const raw = await loadTiles(new naver.maps.LatLngBounds(new naver.maps.LatLng(sw.lat() - dy, sw.lng() - dx), new naver.maps.LatLng(ne.lat() + dy, ne.lng() + dx)));
+            if (!ON || my !== seq) return;
+            const r = prep(raw);
+            zFeats = r.feats; zCands = r.cands; zOrder = [...zFeats.filter(f => f.base), ...zFeats.filter(f => !f.base)];
+            draw();
+          } catch (e) { console.warn("용도지역 불러오기 실패:", e); }
+        }
+        // 홍부 지도는 줌 애니메이션 중 getBounds() 가 프레임마다 실시간으로 변한다(실측) → 보간 없이 신호가 오면
+        // 영역이 안정될 때까지 매 프레임 다시 그린다.
+        function zoomTo() {
+          if (!ON) return;
+          const id = ++zAnim; viewOv = null;
+          let still = 0, last = -1;
+          const t0 = performance.now();
+          const step = () => {
+            if (id !== zAnim || !ON) return;
+            draw();
+            const wd = curView ? curView.wd : 0;
+            still = Math.abs(wd - last) < 1e-12 ? still + 1 : 0; last = wd;
+            if (still < 6 && performance.now() - t0 < 1500) requestAnimationFrame(step);
+          };
+          step();
+        }
+        function hook() {
+          if (hooked || !window.map) return;
+          hooked = true;
+          const E = naver.maps.Event, m = window.map;
+          E.addListener(m, "bounds_changed", sched);
+          E.addListener(m, "zooming", zoomTo);
+          E.addListener(m, "zoomstart", zoomTo);
+          const dl = () => { draw(); dragRaf = requestAnimationFrame(dl); };
+          E.addListener(m, "dragstart", () => { if (ON && !dragRaf) dragRaf = requestAnimationFrame(dl); });
+          E.addListener(m, "dragend", () => { cancelAnimationFrame(dragRaf); dragRaf = 0; sched(); });
+          E.addListener(m, "idle", () => { clearTimeout(idleT); idleT = setTimeout(load, 120); });
+          window.addEventListener("resize", sched);
+        }
+        return {
+          view: () => curView,
+          set(on) {
+            ON = !!on;
+            if (!window.map) return;
+            if (ON) {
+              hook();
+              if (!attr) {
+                attr = document.createElement("div");
+                attr.textContent = "용도지역: 국토교통부·브이월드";
+                attr.style.cssText = "position:fixed;left:8px;bottom:22px;z-index:400;font:11px sans-serif;color:#333;background:rgba(255,255,255,.8);padding:1px 6px;border-radius:4px;pointer-events:none";
+                document.body.appendChild(attr);
+              }
+              attr.style.display = "";
+              load();
+            } else {
+              seq++; viewOv = null; zFeats = []; zOrder = []; zCands = [];
+              if (cv) { cv.remove(); cv = null; }
+              if (attr) attr.style.display = "none";
+            }
+          }
+        };
+      })();
+      function __setCadastralLayer(on) {   // 이름은 그대로 두고 내용만 용도지역으로 교체(호출부 다수)
+        try { __zn.set(on); } catch (e) { console.warn("용도지역 토글 실패:", e); }
       }
 
       // ==============================
@@ -27416,7 +27613,7 @@ const originalBase64 = event.target.result;
         };
         // ⓓ 배경 — 체크박스 5개는 그대로 두고 이름만 읽는다. 아무것도 안 켜졌으면 '일반'.
         const BG = [["toggleBlankMap", "백지도"], ["toggleSatelliteMap", "위성"], ["toggleTerrainMap", "지형"],
-          ["toggleCadastralMap", "지적편집도"], ["toggleStreetView", "거리뷰"]];
+          ["toggleCadastralMap", "용도지역"], ["toggleStreetView", "거리뷰"]];
 
         /* ⚠ 저장된 UI 상태(uiState_v1)가 들어오기 **전에는 그리지 않는다**
            (2026-09-30 사용자 지적: "새로고침하면 처음에 레이어가 5였다가 마지막 값인 0으로 바뀐다").
@@ -27702,7 +27899,7 @@ const originalBase64 = event.target.result;
             card.id = "msCard";
             card.setAttribute("role", "toolbar");
             card.setAttribute("aria-label", "지도 측정");
-            [["cadastral", "지적<br>편집도","지적편집도 켜기/끄기"], ["ruler", "거리","두 점 사이 직선거리"], ["radius", "반경", "중심과 반경으로 원 그리기"], ["gangnam", "강남", "강남역까지 거리 비교(지점 1·2·3) 켜기/끄기"], ["compare", "단지비교", "단지 비교 패널 켜기/끄기 — 지도 마커를 끌어 넣기"], ["jobs", "직장<br>소득", "직장·소득(bizDistrict) 화면 켜기/끄기"], ["commute", "생활이동", "수도권 생활이동(commute) 화면 켜기/끄기"], ["metro", "지하철", "지하철 노선 고르기 — 역에 마우스를 올리면 강남·여의도·시청 소요시간"], ["school", "학군", "학군 장표(schoolPage) 화면 켜기/끄기"], ["sanggwon", "상권", "상권 밀집 구역(상가정보 기준) 켜기/끄기"], ["hakwon", "학원가", "학원가 밀집 구역(입시·교과·외국어 학원 기준) 켜기/끄기"], ["supply", "공급", "홍급지도(입주 공급 물량 지도) 화면 켜기/끄기"], ["top10", "TOP10", "기간별 TOP10 지도(top10) 화면 켜기/끄기"], ["clear", "지우기", "측정 모두 지우기"]].forEach(([k, t, tip]) => {
+            [["cadastral", "용도<br>지역","용도지역 켜기/끄기"], ["ruler", "거리","두 점 사이 직선거리"], ["radius", "반경", "중심과 반경으로 원 그리기"], ["gangnam", "강남", "강남역까지 거리 비교(지점 1·2·3) 켜기/끄기"], ["compare", "단지비교", "단지 비교 패널 켜기/끄기 — 지도 마커를 끌어 넣기"], ["jobs", "직장<br>소득", "직장·소득(bizDistrict) 화면 켜기/끄기"], ["commute", "생활이동", "수도권 생활이동(commute) 화면 켜기/끄기"], ["metro", "지하철", "지하철 노선 고르기 — 역에 마우스를 올리면 강남·여의도·시청 소요시간"], ["school", "학군", "학군 장표(schoolPage) 화면 켜기/끄기"], ["sanggwon", "상권", "상권 밀집 구역(상가정보 기준) 켜기/끄기"], ["hakwon", "학원가", "학원가 밀집 구역(입시·교과·외국어 학원 기준) 켜기/끄기"], ["supply", "공급", "홍급지도(입주 공급 물량 지도) 화면 켜기/끄기"], ["top10", "TOP10", "기간별 TOP10 지도(top10) 화면 켜기/끄기"], ["clear", "지우기", "측정 모두 지우기"]].forEach(([k, t, tip]) => {
               const b = document.createElement("button");
               b.type = "button";
               b.dataset.ms = k;
