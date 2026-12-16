@@ -133,6 +133,8 @@ body.rzing{cursor:col-resize;user-select:none}
 /* 시군구별 비교 */
 .srow{display:grid;grid-template-columns:78px 1fr 40px 50px;gap:6px;align-items:center;padding:0 14px;height:28px;border-bottom:1px solid var(--line2);cursor:pointer;font-size:12px}
 .srow:hover{background:#f6f9ff}
+.srow.sel{background:#e8f0ff;box-shadow:inset 3px 0 0 #2f6bff}
+.srow.sel .nm{font-weight:700;color:#2f6bff}
 .srow .nm{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .srow .sb{height:10px;display:flex}
 .srow .sb i{display:block;height:100%}
@@ -239,7 +241,7 @@ body.rzing{cursor:col-resize;user-select:none}
 
   <aside class="card" id="sggcmp" style="display:none">
     <div class="rhead"><h2>시군구별 비교</h2><span id="sRange"></span></div>
-    <div class="note">막대 길이 = 거래 건수, 색 = 금액대 비중. 행을 누르면 그 시군구만 다시 조회합니다. 상단 금액대 필터를 따릅니다.</div>
+    <div class="note">막대 길이 = 거래 건수, 색 = 금액대 비중. 행을 누르면 그 시군구만 골라 보며(다시 누르면 해제), 이 비교는 그대로 유지됩니다. 상단 금액대 필터를 따릅니다.</div>
     <div class="tlist" id="slist"></div>
   </aside>
 </main>
@@ -286,6 +288,7 @@ const COLS = [
 
 let ALL = [], META = null, REGIONS = {};
 let Q = {sg:'', sl:null, f:'', t:''};   // 마지막 조회 조건
+let selSgg = null;   // 시군구별 비교에서 고른 시군구(재조회 없이 화면만 거른다 — 비교 패널은 전체를 계속 보여 준다)
 let view = [], sortKey = 'date', sortDir = -1, selDay = null, selApt = null, cancelStat = {n:0}, curBase = [];
 const st = {kind:'all', area:'all', cnt:'valid', period:'day'};
 // 건수에 넣을 거래인가 — 계약 발생 기준이면 해제도 그 계약일의 계약으로 센다.
@@ -394,7 +397,7 @@ async function runQuery(){
       return {cid, date, area, floor, price, cancel, dong, silv, umd, direct,
         name:a.name, year:a.year, units:a.units, sgg:a.sgg, sido:s[0], sggNm:s[2]};
     });
-    Q = {sg, sl, f, t}; selDay = selApt = null; queried = true;
+    Q = {sg, sl, f, t}; selDay = selApt = selSgg = null; queried = true;
     buildHead();
     apply();
   } catch (e) { alert('조회 실패: ' + e.message); }
@@ -459,12 +462,13 @@ function buildHead(){
 }
 
 // 날짜 선택 전까지의 필터 — 오른쪽 일자별 차트는 이 결과로 그린다
-function baseFilter(){
+function baseFilter(skipSel){
   const sl = Q.sl, sg = Q.sg, f = Q.f, t = Q.t;   // 마지막으로 '조회'한 조건(화면의 선택값이 아님)
   const q = $('q').value.trim().replace(/\s/g, '');
   const inSgg = sg.startsWith('city:') ? r => cityKey(META.sgg[r.sgg]) === sg : r => r.sgg === sg;
   return ALL.filter(r => {
     if (sg ? !inSgg(r) : sl && !sl.includes(r.sido)) return false;
+    if (selSgg && !skipSel && r.sgg !== selSgg) return false;
     if (r.date < f || r.date > t) return false;
     if (st.kind === 'trade' && r.silv) return false;
     if (st.kind === 'silv' && !r.silv) return false;
@@ -491,7 +495,7 @@ function apply(){
   drawPriceDist(selApt ? base0.filter(r => r.cid === selApt) : base0);
   const multiSgg = !isOneSgg();   // 시도·시 전체처럼 시군구가 여러 곳일 때만 비교 패널을 둔다
   $('sggcmp').style.display = multiSgg ? '' : 'none';
-  if (multiSgg) drawSggCompare(base);
+  if (multiSgg) drawSggCompare(selSgg ? priceFilter(baseFilter(true)) : base);
   refreshResize();
   drawTop(base);   // Top 30 은 단지·날짜 선택과 무관하게 지역·조건 전체 기준
   const aptBase = selApt ? base.filter(r => r.cid === selApt) : base;
@@ -712,7 +716,7 @@ function drawSggCompare(rows){
   const all = [...m.values()], tot0 = all.length;
   const list = sortRows(all, 's', {nm:o => o.nm, n:o => o.n, md:o => o.med});
   const tot = list.reduce((a, o) => a + o.n, 0);
-  $('sRange').textContent = `${list.length}곳 · ${tot.toLocaleString()}건 · ${cntLabel()}`;
+  $('sRange').textContent = `${list.length}곳 · ${tot.toLocaleString()}건 · ${cntLabel()}` + (selSgg && META.sgg[selSgg] ? ` · 선택: ${META.sgg[selSgg][2]}` : '');
   if (!list.length) { $('slist').innerHTML = '<div class="empty">거래가 없습니다</div>'; return; }
   const multiSido = new Set(list.map(o => o.sd)).size > 1, max = Math.max(...list.map(o => o.n));
   let h = '<div class="sleg">' + SG_GRP.map(g => `<span><b style="background:${g[3]}"></b>${g[2]}</span>`).join('') + '</div>'
@@ -720,7 +724,7 @@ function drawSggCompare(rows){
   for (const o of list) {
     const med = o.med, nm = (multiSido ? (SIDO_SHORT[META.sgg[o.k][1]] || META.sgg[o.k][1]) + ' ' : '') + o.nm;
     const seg = o.g.map((n, i) => n ? `<i style="flex:${n};background:${SG_GRP[i][3]}" title="${SG_GRP[i][2]} ${n}건 (${(n / o.n * 100).toFixed(1)}%)"></i>` : '').join('');
-    h += `<div class="srow" data-s="${o.k}"><div class="nm" title="${esc(nm)}">${esc(nm)}</div>`
+    h += `<div class="srow${o.k === selSgg ? ' sel' : ''}" data-s="${o.k}"><div class="nm" title="${esc(nm)}">${esc(nm)}</div>`
       + `<div class="sb" style="width:${(o.n / max * 100).toFixed(1)}%">${seg}</div>`
       + `<div class="n">${o.n.toLocaleString()}</div><div class="md">${fmtPrice(med)}</div></div>`;
   }
@@ -856,8 +860,9 @@ document.addEventListener('click', e => {
 });
 $('slist').addEventListener('click', e => {
   const b = e.target.closest('[data-s]'); if (!b) return;
-  $('sgg').value = b.dataset.s;
-  runQuery();
+  selSgg = selSgg === b.dataset.s ? null : b.dataset.s;   // 다시 누르면 선택 해제(전체로 복귀)
+  selDay = selApt = null;
+  apply();
 });
 $('tlist').addEventListener('click', e => { const b = e.target.closest('[data-c]'); if (b) pickApt(b.dataset.c); });
 $('aptClear').addEventListener('click', () => pickApt(selApt));
