@@ -2295,6 +2295,28 @@
         z-index: 1000050 !important;
       }
       /* 오른쪽 위는 네이버 거리뷰의 항공뷰 전환 단추 자리, 왼쪽 위는 확대 막대라 아래 가운데에 둔다 */
+      #panoMini {
+        display: none;
+        position: absolute;
+        right: 12px;
+        bottom: 28px;
+        width: 110px;
+        height: 110px;
+        z-index: 1000052;
+        background: #fff;
+        border: 2px solid #fff;
+        border-radius: 8px;
+        overflow: hidden;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+      }
+      #panoOverlay.pano-full #panoMini { display: block; }
+      #panoMini.expanded { width: min(92vw, 440px); height: min(55vh, 420px); }
+      #panoMiniMap { width: 100%; height: 100%; }
+      #panoMiniToggle {
+        position: absolute; top: 4px; right: 4px; z-index: 5; margin: 0;
+        padding: 3px 7px; font-size: 13px; font-weight: bold; line-height: 1.2;
+        background: rgba(255, 255, 255, 0.95); border: 1px solid #888; border-radius: 5px; cursor: pointer;
+      }
       #panoOverlay.pano-full > button {
         top: auto !important;
         bottom: 28px !important;
@@ -6575,27 +6597,37 @@
       function __createPanorama(coord, pov) {
         const viewerEl = document.getElementById("panoViewer");
         __panoBuiltSize = viewerEl ? { w: viewerEl.clientWidth, h: viewerEl.clientHeight } : null;
+        const __full = !!document.getElementById("panoOverlay")?.classList.contains("pano-full");
+        __panoBuiltFull = __full;
         __panoInstance = new naver.maps.Panorama("panoViewer", {
           position: coord,
           pov: pov || { pan: 0, tilt: 0, fov: 100 },
-          flightSpot: true, // ✅ 항공뷰: 항공 파노라마 지원 지역에서 하늘에서 내려다보는 뷰 전환 가능
+          flightSpot: !__full, // ✅ 항공뷰 전환 단추 — 단지 상세 전체 화면 거리뷰에서는 숨김(지도 클릭으로 연 절반 화면에서만 사용)
           aroundControl: true,
           zoomControl: true,
         });
         // 해당 좌표 주변에 거리뷰가 없으면 안내 후 닫기
         naver.maps.Event.addListener(__panoInstance, "pano_status", (status) => {
           if (status !== "OK") {
-            __closePanorama();
-            try { showToast("이 위치에는 거리뷰가 없습니다."); } catch (_) {}
+            if (__full) {
+              // 전체 화면(단지 상세 단추): 닫지 않고 미니 지도로 위치를 옮기게 한다
+              try { showToast("이 위치에는 거리뷰가 없습니다. 오른쪽 아래 지도에서 위치를 옮겨 보세요."); } catch (_) {}
+              try { __miniExpand(true); } catch (_) {}
+            } else {
+              __closePanorama();
+              try { showToast("이 위치에는 거리뷰가 없습니다."); } catch (_) {}
+            }
           } else {
             __updatePanoMarker();
+            try { __miniSync(); } catch (_) {}
           }
         });
         // 시야 회전 → 방향 아이콘 회전
-        naver.maps.Event.addListener(__panoInstance, "pov_changed", () => __updatePanoMarker());
+        naver.maps.Event.addListener(__panoInstance, "pov_changed", () => { __updatePanoMarker(); try { __miniSync(); } catch (_) {} });
         // 거리뷰 안에서 이동 → 마커 이동 (지도 중심은 이동하지 않음)
-        naver.maps.Event.addListener(__panoInstance, "position_changed", () => __updatePanoMarker());
+        naver.maps.Event.addListener(__panoInstance, "position_changed", () => { __updatePanoMarker(); try { __miniSync(); } catch (_) {} });
       }
+      let __panoBuiltFull = false; // 파노라마를 전체 화면 모드로 만들었는지(항공뷰 옵션이 생성 때 정해져서 모드가 바뀌면 다시 만든다)
       // ✅ 리사이즈 후 파노라마 재생성 (setSize가 캔버스에 반영되지 않아 유일하게 확실한 방법)
       //    현재 위치(position)·보던 방향(pov)을 그대로 유지한 채 새 컨테이너 크기로 다시 만든다.
       function __recreatePanorama() {
@@ -6619,6 +6651,12 @@
         if (!overlay || !coord) return;
         overlay.style.display = "block";
         try {
+          // 모드(전체 화면/절반)가 바뀌었으면 옵션이 달라 새로 만든다
+          if (__panoInstance && __panoBuiltFull !== overlay.classList.contains("pano-full")) {
+            const v0 = document.getElementById("panoViewer");
+            if (v0) v0.innerHTML = "";
+            __panoInstance = null;
+          }
           // 닫힌 사이 창 크기가 바뀌었으면 생성 시점 크기와 비교해 재생성
           const viewer = document.getElementById("panoViewer");
           if (
@@ -14028,7 +14066,73 @@ const originalBase64 = event.target.result;
           return;
         }
         document.getElementById("panoOverlay")?.classList.add("pano-full");
-        __openPanorama(new naver.maps.LatLng(aptInfo.lat, aptInfo.lng));
+        const __aptPos = new naver.maps.LatLng(aptInfo.lat, aptInfo.lng);
+        __openPanorama(__aptPos);
+        try { __miniOpen(__aptPos); } catch (e) { console.warn("거리뷰 미니 지도 실패:", e); }
+      }
+
+      // ── 전체 화면 거리뷰의 미니 지도(오른쪽 아래): 처음엔 작게, 누르면 확대. 확대 상태에서 지도를 누르면 그 위치로 거리뷰 이동 ──
+      let __miniMap = null, __miniAptMarker = null, __miniPosMarker = null;
+      function __miniIsExpanded() { return document.getElementById("panoMini")?.classList.contains("expanded"); }
+      function __miniExpand(on) {
+        const box = document.getElementById("panoMini");
+        if (!box) return;
+        box.classList.toggle("expanded", !!on);
+        const t = document.getElementById("panoMiniToggle");
+        if (t) t.textContent = on ? "✕ 줄이기" : "⤢";
+        setTimeout(() => {
+          try {
+            if (__miniMap) {
+              __miniMap.setSize(new naver.maps.Size(box.clientWidth, box.clientHeight));
+              __miniSync(true);
+            }
+          } catch (_) {}
+        }, 30);
+      }
+      function __miniOpen(aptPos) {
+        const box = document.getElementById("panoMini");
+        const el = document.getElementById("panoMiniMap");
+        if (!box || !el) return;
+        box.classList.remove("expanded");
+        const t = document.getElementById("panoMiniToggle");
+        if (t) t.textContent = "⤢";
+        if (!__miniMap) {
+          __miniMap = new naver.maps.Map(el, {
+            center: aptPos, zoom: 17, mapTypeId: naver.maps.MapTypeId.NORMAL,
+            zoomControl: false, mapDataControl: false, scaleControl: false, logoControl: false,
+          });
+          naver.maps.Event.addListener(__miniMap, "click", (e) => {
+            if (!__miniIsExpanded()) { __miniExpand(true); return; }
+            if (!__panoInstance || !e.coord) return;
+            __panoInstance.setPosition(e.coord); // 거리뷰가 없는 곳이면 pano_status 로 안내
+            if (__miniPosMarker) __miniPosMarker.setPosition(e.coord);
+          });
+        } else {
+          __miniMap.setCenter(aptPos);
+          __miniMap.setZoom(17);
+        }
+        __miniMap.setSize(new naver.maps.Size(box.clientWidth, box.clientHeight));
+        if (!__miniAptMarker) {
+          __miniAptMarker = new naver.maps.Marker({
+            position: aptPos, map: __miniMap, clickable: false, zIndex: 10,
+            icon: { content: '<div style="font-size:22px;line-height:22px;margin:-22px 0 0 -11px;">📍</div>', anchor: new naver.maps.Point(0, 0) },
+          });
+        } else { __miniAptMarker.setPosition(aptPos); __miniAptMarker.setMap(__miniMap); }
+        if (!__miniPosMarker) {
+          __miniPosMarker = new naver.maps.Marker({
+            position: aptPos, map: __miniMap, clickable: false, zIndex: 20,
+            icon: { content: '<div style="width:14px;height:14px;margin:-7px 0 0 -7px;background:#1a73e8;border:3px solid #fff;border-radius:50%;box-shadow:0 1px 4px rgba(0,0,0,.45);"></div>', anchor: new naver.maps.Point(0, 0) },
+          });
+        } else { __miniPosMarker.setPosition(aptPos); __miniPosMarker.setMap(__miniMap); }
+      }
+      // 거리뷰의 현재 위치를 미니 지도에 반영 (축소 상태는 가운데 고정, 확대 상태는 밖으로 나갈 때만 이동)
+      function __miniSync(force) {
+        if (!__miniMap || !__panoInstance) return;
+        const pos = __panoInstance.getPosition();
+        if (!pos) return;
+        if (__miniPosMarker) __miniPosMarker.setPosition(pos);
+        if (!__miniIsExpanded()) __miniMap.setCenter(pos);
+        else if (force || !__miniMap.getBounds().hasLatLng(pos)) __miniMap.panTo(pos);
       }
       function openNaverMapDirections(apartmentId) {
         let aptInfo = apartmentData.find((apartment) => String(apartment.id) === String(apartmentId));
@@ -35269,6 +35373,11 @@ body.cmp-open #map [data-apt-id],body.cmp-open #map [data-apt-id] *{-webkit-user
     >
       <!-- position:relative + z-index:0 → 파노라마 내부의 큰 z-index를 이 안에 격리 / overflow:hidden → 축소 시 이전 크기 캔버스가 지도 위로 넘치는 것 차단 -->
       <div id="panoViewer" style="width: 100%; height: 100%; position: relative; z-index: 0; overflow: hidden"></div>
+      <!-- 전체 화면 거리뷰의 미니 지도(오른쪽 아래, 처음엔 작게) — 위치 이동용 -->
+      <div id="panoMini">
+        <div id="panoMiniMap"></div>
+        <button type="button" id="panoMiniToggle" onclick="__miniExpand(!__miniIsExpanded()); event.stopPropagation();">⤢</button>
+      </div>
       <!-- 닫기 버튼: 거리뷰 영역 밖(오버레이 바로 아래)에 표시 → 파노라마 렌더링과 겹치지 않아 깜빡임 없음 -->
       <button
         type="button"
