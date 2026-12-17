@@ -39292,6 +39292,8 @@ body.cmp-open #map [data-apt-id],body.cmp-open #map [data-apt-id] *{-webkit-user
         }
         // 이미 만들어 둔 시트의 묶음·보호를 지금 규칙에 맞춘다 (화면을 막지 않는 뒷일)
         __ljEnsureRecordGroup(sid, lay).catch((e) => console.warn("[lj] 기록 묶음 손질 실패(무시):", e?.message || e));
+        // 열 삭제·복사로 어긋난 평형·구조·타입 목록 수식·드롭다운을 바로잡는다 (세션당 시트마다 한 번, 뒷일)
+        __ljHealPyeongLists(sid, lay, sgg5).catch((e) => console.warn("[lj] 평형 목록 치유 실패(무시):", e?.result?.error?.message || e?.message || e));
         const out = { at: Date.now(), sid, recs, why: "", layout: lay, headAt };
         __ljSheetCache.set(sgg5, out);
         try { __ljHomeLearn(sgg5, recs.map((r) => r.aptId)); } catch (_) {} // 이 시트에 있는 단지를 등록부에 적는다
@@ -40274,6 +40276,91 @@ body.cmp-open #map [data-apt-id],body.cmp-open #map [data-apt-id] *{-webkit-user
         if (r.reqs.length) await gapi.client.sheets.spreadsheets.batchUpdate({ spreadsheetId: sid, resource: { requests: r.reqs } });
         console.log(`[lj] 입력 칸 ${__LJ_GROW_COLS}개 늘림 (이제 ${to}칸)`);
         return true;
+      }
+      // 평형·구조·타입 목록의 **자기 치유** (2026-12-17 사용자: "ag열이 열을 삭제해도 다음 열에서 계속 수식오류").
+      // 열을 지우면 단지평형의 그 열 전용 목록이 #REF! 로 죽어 남고, 같은 자리로 오는 열이 그 죽은
+      // 묶음을 물려받는다. 열을 잘라 붙이거나 복사해도 수식·드롭다운이 옛 묶음을 가리킨다.
+      // 그래서 시트를 읽을 때(세션당 시트마다 한 번) 기대 모양과 비교해 **어긋난 것만** 되쓴다.
+      //   - 단지평형 1행의 열별 목록 수식(위치로 정해진 묶음)
+      //   - 매물 탭 평형·구조·타입 칸의 자동채움 수식(수식이 든 칸만 — 값이 든 칸은 건드리지 않는다)
+      //   - 그 칸들의 드롭다운 규칙
+      const __ljHealedSheets = new Set();
+      async function __ljHealPyeongLists(sid, lay, sgg5) {
+        if (lay !== __LJ_LAY_V || __ljHealedSheets.has(sid)) return;
+        __ljHealedSheets.add(sid);
+        const S = gapi.client.sheets.spreadsheets;
+        const meta = await S.get({ spreadsheetId: sid, fields: "sheets.properties" });
+        const props = (meta.result.sheets || []).map((p) => p.properties);
+        const main = props[0];
+        const py = props.find((p) => p.title === __LJ_PY_TAB);
+        if (!main || !py) return;
+        const nCols = (main.gridProperties?.columnCount || 2) - 2;
+        if (nCols <= 0) return;
+        const idx = {};
+        __LJ_SHEET_ROWS.forEach((f, i) => { idx[f.k] = i; });
+        const keys = ["pyeong", "structure", "roomType"].filter((k) => idx[k] != null);
+        if (!keys.length || idx.aptName == null) return;
+        const norm = (s) => String(s ?? "").replace(/\s+/g, "");
+        const lastPy = __ljColA1(7 + 3 * (nCols - 1) + 2);
+        const lastMain = __ljColA1(2 + nCols);
+        const V = gapi.client.sheets.spreadsheets.values;
+        const cur = await V.get({ spreadsheetId: sid, range: `'${__LJ_PY_TAB}'!G1:${lastPy}1`, valueRenderOption: "FORMULA" });
+        const curPy = (cur.result.values || [[]])[0] || [];
+        let N = 0;
+        for (const f of curPy) { const m = /\$B\$2:\$B\$(\d+)/.exec(String(f)); if (m) { N = +m[1]; break; } }
+        if (!N) N = __ljPyeongTable(sgg5).length + 1; // 살아 있는 묶음이 하나도 없을 때만
+        if (N < 2) return;
+        const want = __ljInputColRequests(idx, N, main.sheetId, 0, nCols);
+        const writes = [];
+        // 1) 단지평형 열별 목록
+        for (const w of want.pyData) {
+          const col = /!([A-Z]+)1$/.exec(w.range)[1];
+          const k = [...col].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 7;
+          if (norm(curPy[k]) !== norm(w.values[0][0])) writes.push(w);
+        }
+        // 2) 매물 탭 자동채움 수식 — 이미 수식인 칸만
+        const wantFx = new Map(want.data.filter((d) => keys.some((k) => new RegExp(`^'매물'![A-Z]+${idx[k] + 1}$`).test(d.range))).map((d) => [d.range, d.values[0][0]]));
+        const fxRows = await V.batchGet({
+          spreadsheetId: sid, valueRenderOption: "FORMULA",
+          ranges: keys.map((k) => `'매물'!C${idx[k] + 1}:${lastMain}${idx[k] + 1}`),
+        });
+        (fxRows.result.valueRanges || []).forEach((vr, n) => {
+          const row = idx[keys[n]] + 1;
+          ((vr.values || [[]])[0] || []).forEach((v, i) => {
+            if (typeof v !== "string" || v[0] !== "=") return;
+            const a1 = `'매물'!${__ljColA1(3 + i)}${row}`;
+            const exp = wantFx.get(a1);
+            if (exp && norm(v) !== norm(exp)) writes.push({ range: a1, values: [[exp]] });
+          });
+        });
+        // 3) 드롭다운 규칙
+        const wantDv = new Map();
+        for (const r of want.reqs) {
+          const sv = r.setDataValidation; if (!sv) continue;
+          const cond = sv.rule?.condition;
+          if (cond?.type !== "ONE_OF_RANGE" || !keys.some((k) => idx[k] === sv.range.startRowIndex)) continue;
+          wantDv.set(`${sv.range.startRowIndex}:${sv.range.startColumnIndex}`, r);
+        }
+        const dvRes = await S.get({
+          spreadsheetId: sid,
+          ranges: keys.map((k) => `'매물'!C${idx[k] + 1}:${lastMain}${idx[k] + 1}`),
+          fields: "sheets(data(startRow,startColumn,rowData(values(dataValidation))))",
+        });
+        const haveDv = new Map();
+        for (const d of dvRes.result.sheets?.[0]?.data || []) {
+          (d.rowData?.[0]?.values || []).forEach((c, i) => {
+            haveDv.set(`${d.startRow}:${(d.startColumn || 0) + i}`, c.dataValidation?.condition?.values?.[0]?.userEnteredValue || "");
+          });
+        }
+        const dvFix = [];
+        for (const [key, r] of wantDv) {
+          const exp = r.setDataValidation.rule.condition.values[0].userEnteredValue;
+          if (norm(haveDv.get(key)) !== norm(exp)) dvFix.push(r);
+        }
+        if (!writes.length && !dvFix.length) return;
+        if (writes.length) await V.batchUpdate({ spreadsheetId: sid, resource: { valueInputOption: "USER_ENTERED", data: writes } });
+        if (dvFix.length) await S.batchUpdate({ spreadsheetId: sid, resource: { requests: dvFix } });
+        console.log(`[lj] 평형 목록 치유 — 수식 ${writes.length}곳 · 드롭다운 ${dvFix.length}곳 다시 맞춤`);
       }
       const __LJ_INFO_TAB = "단지정보";
       // aptcnt.html 의 '그룹핑' 시트와 **같은 파일**을 쓴다 — 구조가 어긋날 여지를 없애려고
