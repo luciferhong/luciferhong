@@ -2288,6 +2288,7 @@
         z-index: 10000; /* ✅ 최상단 유지 */
       }
       /* 단지 상세의 거리뷰 단추로 열었을 때: 화면 전체·맨 위(상세 창 1000002 보다 위), 닫기 단추는 안쪽 오른쪽 위 */
+      #panoOverlay { transition: opacity 0.2s ease; } /* 사진이 준비되면 부드럽게 나타남(검은 바탕 번쩍임 방지) */
       #panoOverlay.pano-full {
         height: 100% !important;
         z-index: 1000050 !important;
@@ -2298,8 +2299,8 @@
         position: absolute;
         right: 12px;
         bottom: 28px;
-        width: 110px;
-        height: 110px;
+        width: clamp(110px, 18vmin, 240px);
+        height: clamp(110px, 18vmin, 240px);
         z-index: 1000052;
         background: #fff;
         border: 2px solid #fff;
@@ -6612,6 +6613,7 @@
         });
         // 해당 좌표 주변에 거리뷰가 없으면 안내 후 닫기
         naver.maps.Event.addListener(__panoInstance, "pano_status", (status) => {
+          __panoReveal();
           if (status !== "OK") {
             if (__full) {
               // 전체 화면(단지 상세 단추): 닫지 않고 미니 지도로 위치를 옮기게 한다
@@ -6677,8 +6679,10 @@
             __recreatePanorama();
           }
           if (!__panoInstance) {
+            __panoHideUntilReady(); // 새로 만들 때 검은 바탕이 먼저 번쩍이지 않게, 사진이 준비되면 나타낸다
             __createPanorama(coord, null);
           } else {
+            overlay.style.opacity = "1";
             __panoInstance.setPosition(coord);
           }
           __updatePanoMarker();
@@ -6692,6 +6696,18 @@
       }
       // 거리뷰가 컨테이너보다 좁게(예: 폴드에서 가로 절반만) 그려졌으면 다시 만든다.
       // 네이버 파노라마는 만들 때의 컨테이너 크기로 그려져서, 화면 크기가 바뀌는 기기(폴드 펼침·회전)에서 어긋날 수 있다.
+      function __panoHideUntilReady() {
+        const ov = document.getElementById("panoOverlay");
+        if (!ov) return;
+        ov.style.opacity = "0";
+        clearTimeout(window.__panoRevealT);
+        window.__panoRevealT = setTimeout(__panoReveal, 1000); // 상태 이벤트가 안 와도 1초 뒤엔 보이게
+      }
+      function __panoReveal() {
+        clearTimeout(window.__panoRevealT);
+        const ov = document.getElementById("panoOverlay");
+        if (ov) ov.style.opacity = "1";
+      }
       function __panoVerifySize(tries) {
         try {
           const overlay = document.getElementById("panoOverlay");
@@ -6700,8 +6716,10 @@
           const vw = viewer.clientWidth, vh = viewer.clientHeight;
           if (vw < 10 || vh < 10) return;
           const kid = viewer.firstElementChild, cv = viewer.querySelector("canvas");
-          const narrow = (el) => el && (el.clientWidth < vw - 8 || el.clientHeight < vh - 8);
+          // 절반처럼 크게 어긋난 경우만(10% 이상) 다시 만든다 — 작은 오차로 다시 만들면 오히려 번쩍인다
+          const narrow = (el) => el && (el.clientWidth < vw * 0.9 || el.clientHeight < vh * 0.9);
           if ((narrow(kid) || narrow(cv)) && tries < 3) {
+            __panoHideUntilReady();
             __recreatePanorama();
             setTimeout(() => __panoVerifySize(tries + 1), 500);
           }
@@ -6709,7 +6727,8 @@
       }
       function __closePanorama() {
         const overlay = document.getElementById("panoOverlay");
-        if (overlay) { overlay.style.display = "none"; overlay.classList.remove("pano-full"); }
+        if (overlay) { overlay.style.display = "none"; overlay.classList.remove("pano-full"); overlay.style.opacity = "1"; }
+        clearTimeout(window.__panoRevealT);
         try {
           if (__panoPosMarker) __panoPosMarker.setMap(null);
         } catch (_) {}
@@ -14117,6 +14136,15 @@ const originalBase64 = event.target.result;
           } catch (_) {}
         }, 30);
       }
+      window.addEventListener("resize", () => {
+        try {
+          const box = document.getElementById("panoMini");
+          if (__miniMap && box && box.offsetWidth > 0) {
+            __miniMap.setSize(new naver.maps.Size(box.clientWidth, box.clientHeight));
+            __miniSync(true);
+          }
+        } catch (_) {}
+      });
       function __miniOpen(aptPos) {
         const box = document.getElementById("panoMini");
         const el = document.getElementById("panoMiniMap");
