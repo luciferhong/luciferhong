@@ -2293,6 +2293,10 @@
         height: 100% !important;
         z-index: 1000050 !important;
       }
+      /* 전체 화면 거리뷰가 열려 있는 동안 뒤의 메인 지도(WebGL)는 어차피 가려지므로 그리지 않게 한다(2026-12-19).
+         폰에서 간헐적으로 거리뷰가 점무늬+흐릿한 저해상도로 멈추는 증상(오류 없음, 다시 만들어도 같음)이 GPU 메모리 부족 같아서,
+         보이지 않는 지도가 쓰는 래스터·합성 부담을 덜어 준다. visibility 라 레이아웃·지도 크기는 그대로(닫으면 즉시 복귀). */
+      body:has(#panoOverlay.pano-full:not([style*="display: none"])) #map { visibility: hidden; }
       /* 오른쪽 아래 미니 지도(위치 이동용) */
       #panoMini {
         display: none;
@@ -6725,7 +6729,16 @@
           }
           if (!__panoInstance) {
             __panoHideUntilReady(); // 새로 만들 때 검은 바탕이 먼저 번쩍이지 않게, 사진이 준비되면 나타낸다
-            __createPanorama(coord, null);
+            // 오버레이를 보이게 한 같은 틱에 만들면 레이아웃·합성이 끝나기 전이라 사진 면이 일부만 그려진 채 멈추는 일이 있었다(2026-12-19, 폰에서 간헐적).
+            // 두 프레임 기다린 뒤 만든다. 그 사이 닫혔거나 다른 호출이 이미 만들었으면 건너뛴다.
+            const __tok = (window.__panoOpenTok = (window.__panoOpenTok || 0) + 1);
+            requestAnimationFrame(() => requestAnimationFrame(() => {
+              try {
+                if (__tok !== window.__panoOpenTok || __panoInstance || overlay.style.display === "none") return;
+                __createPanorama(coord, null);
+                __updatePanoMarker();
+              } catch (e) { console.warn("Panorama open failed:", e); __closePanorama(); }
+            }));
           } else {
             overlay.style.opacity = "1";
             __panoInstance.setPosition(coord);
@@ -6773,7 +6786,8 @@
           if (!ov || !v || ov.style.display === "none") return;
           const imgs = Array.from(v.querySelectorAll("img")).filter((im) => im.getAttribute("src") && !/\/(air|street)|\.svg|data:/i.test(im.getAttribute("src")));
           const bad = imgs.filter((im) => !im.complete || im.naturalWidth === 0);
-          console.log("[pano] 사진 면 점검", "img=" + imgs.length, "미로드=" + bad.length);
+          console.log("[pano] 사진 면 점검", "img=" + imgs.length, "미로드=" + bad.length,
+            "너비=" + imgs.slice(0, 13).map((im) => im.naturalWidth).join("/"), "메모리=" + (navigator.deviceMemory || "?") + "GB");
           if (imgs.length === 0 || bad.length > 0) __panoRetryFresh(imgs.length === 0 ? "사진 면 없음" : "사진 면 " + bad.length + "개 미로드");
         } catch (e) { console.warn("[pano] 사진 면 점검 오류:", e && e.message); }
       }
@@ -14205,7 +14219,18 @@ const originalBase64 = event.target.result;
         document.getElementById("panoOverlay")?.classList.add("pano-full");
         const __aptPos = new naver.maps.LatLng(aptInfo.lat, aptInfo.lng);
         __openPanorama(__aptPos);
-        try { __miniOpen(__aptPos); } catch (e) { console.warn("거리뷰 미니 지도 실패:", e); }
+        // 미니 지도(네이버 지도 인스턴스 + 거리뷰 도로 레이어)를 거리뷰와 동시에 만들면 타일 요청·GPU 작업이 몰려
+        // 거리뷰 사진 면이 덜 그려지는 일이 있어, 거리뷰가 자리 잡은 뒤(0.9초) 만든다(2026-12-19).
+        const __miniTok = (window.__miniOpenTok = (window.__miniOpenTok || 0) + 1);
+        setTimeout(() => {
+          try {
+            const ov = document.getElementById("panoOverlay");
+            if (__miniTok !== window.__miniOpenTok || !ov || ov.style.display === "none") return;
+            const wasExp = __miniIsExpanded(); // 거리뷰가 없는 위치라 이미 확대 요청이 들어갔으면 유지
+            __miniOpen(__aptPos);
+            if (wasExp) __miniExpand(true);
+          } catch (e) { console.warn("거리뷰 미니 지도 실패:", e); }
+        }, 900);
       }
 
       // ── 전체 화면 거리뷰의 미니 지도(오른쪽 아래): 처음엔 작게, 누르면 확대. 확대 상태에서 지도를 누르면 그 위치로 거리뷰 이동 ──
