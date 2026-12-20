@@ -33414,6 +33414,8 @@ body.cmp-open #map [data-apt-id],body.cmp-open #map [data-apt-id] *{-webkit-user
         const cancelHold = () => { if (H) { clearTimeout(H.t); H = null; } };
         function startDrag(x, y) {
           D.dragging = true;
+          // 이전 끌기의 잔상이 남아 있으면 먼저 지운다 (2026-12-20 사용자: 지도에 '비교 패널로 끌어 놓기' 잔상이 남음)
+          document.querySelectorAll("#cmpGhost").forEach((g) => g.remove());
           D.ghost = document.createElement("div"); D.ghost.id = "cmpGhost";
           document.body.appendChild(D.ghost);
           C.el.classList.add("busy");   // iframe 위에서도 이동이 이 문서로 오게
@@ -33432,6 +33434,7 @@ body.cmp-open #map [data-apt-id],body.cmp-open #map [data-apt-id] *{-webkit-user
         }
         function endDrag(d = D) {
           d?.ghost?.remove();
+          document.querySelectorAll("#cmpGhost").forEach((g) => g.remove()); // 놓친 잔상까지 전부
           C.el.classList.remove("busy", "drop-ok", "drop-no");
           document.body.style.cursor = "";
         }
@@ -33441,7 +33444,8 @@ body.cmp-open #map [data-apt-id],body.cmp-open #map [data-apt-id] *{-webkit-user
           if (!inDock(x, y)) { w?.cmpHover?.(null); return; }
           if (!w?.cmpAdd) return toast("비교 화면을 불러오는 중입니다. 잠시 뒤 다시 놓아 주세요.");
           const res = w.cmpAdd(d.id, d.name, ...frameXY(x, y));
-          toast(res === "ok" ? `${d.name} 추가` : res === "dup" ? `${d.name} — 이미 들어 있습니다` : "한 묶음에 10개까지 넣을 수 있습니다");
+          if (res === "ok") return; // 추가 성공 토스트는 뺐다(2026-12-20 사용자) — 비교 패널에 바로 보인다
+          toast(res === "dup" ? `${d.name} — 이미 들어 있습니다` : "한 묶음에 10개까지 넣을 수 있습니다");
         }
         const abort = () => { cancelHold(); if (D) { endDrag(); fw()?.cmpHover?.(null); D = null; } };
 
@@ -33481,6 +33485,8 @@ body.cmp-open #map [data-apt-id],body.cmp-open #map [data-apt-id] *{-webkit-user
           if (p) drop(d, p.clientX, p.clientY); else endDrag(d);
         }, { capture: true, passive: false });
         document.addEventListener("touchcancel", abort, true);
+        window.addEventListener("blur", abort);
+        document.addEventListener("visibilitychange", () => { if (document.hidden) abort(); });
         document.addEventListener("contextmenu", (e) => { if (H || D?.touch) { e.preventDefault(); stop(e); } }, true);
 
         // ── 마우스(pointer 이벤트) ──
@@ -33493,6 +33499,8 @@ body.cmp-open #map [data-apt-id],body.cmp-open #map [data-apt-id] *{-webkit-user
         document.addEventListener("mousedown", (e) => { if (D && !D.touch) { e.preventDefault(); stop(e); } }, true);
         document.addEventListener("pointermove", (e) => {
           if (!D) return;
+          // 단추를 이미 뗐는데 pointerup 을 못 받은 경우(창 밖에서 뗌·다른 창 전환 등) — 끌기를 끝낸다
+          if (!D.touch && e.buttons === 0) { endDrag(); fw()?.cmpHover?.(null); D = null; return; }
           stop(e);   // 손가락 끌기 중에도 지도가 pointermove 로 따라 움직이지 않게
           if (D.touch) return;
           if (!D.dragging) {
