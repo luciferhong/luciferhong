@@ -231,6 +231,11 @@ body.reordering, body.reordering * { cursor: grabbing !important; user-select: n
 .tl-f { display: flex; align-items: center; gap: 6px; padding: 8px 14px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
 .tl-f select { font: inherit; padding: 2px 4px; }
 .tl-f .tl-y { margin-left: auto; }
+/* 한 줄 유지(2026-12-20 사용자 — 동 필터가 줄바꿈됨): 평형 셀렉트가 남는 폭을 맡아 줄어들고 연도·동은 제 폭 */
+.tl-f { flex-wrap: nowrap; }
+.tl-f .tl-seg-wrap, .tl-f .seg { flex: none; }
+.tl-f .tl-ar { flex: 1 1 0; min-width: 0; text-overflow: ellipsis; }
+.tl-f .tl-y, .tl-f .tl-d { flex: none; }
 .tl-yr { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--line); overflow-x: auto; white-space: nowrap; flex: none; }
 .tl-yr span { font-size: 11px; color: #8a7d68; flex: none; }
 .tl-yr button { font: inherit; font-size: 12px; font-weight: 700; padding: 3px 10px; border: 1px solid var(--line); border-radius: 999px; background: transparent; color: inherit; cursor: pointer; flex: none; }
@@ -1897,7 +1902,11 @@ async function drawTradeList() {
   const maxOf = k => rows.filter(t => t[4] === k && !t[10]).reduce((m, t) => (!m || t[2] > m[2] ? t : m), null);
   const mS = maxOf('S'), mJ = maxOf('J');
   const years = [...new Set(rows.map(t => t[0].slice(0, 4)))].sort().reverse();
-  const shown = rows.filter(t => (tl.k === 'all' || tl.k === t[4]) && (!tl.year || t[0].startsWith(tl.year))).reverse();
+  // 동 필터(2026-12-19 사용자 "연도 셀렉트 우측에 동 필터") — 거래동은 국토부 매매에만 있다. 목록은 지금 고른 면적의 거래에서 뽑는다.
+  const dongOf = t => (t[11] ? String(t[11]).replace(/동$/, '') : '');
+  const dongs = [...new Set(rows.map(dongOf).filter(Boolean))].sort((a, b) => (+a || 0) - (+b || 0) || a.localeCompare(b, 'ko'));
+  if (tl.dong && !dongs.includes(tl.dong)) tl.dong = '';
+  const shown = rows.filter(t => (tl.k === 'all' || tl.k === t[4]) && (!tl.year || t[0].startsWith(tl.year)) && (!tl.dong || dongOf(t) === tl.dong)).reverse();
   // 거래가는 만원 단위까지(2026-11-03 사용자 "5억1,450 의 50만원 단위가 없다" — 소수 둘째 자리 반올림으로 5.14억이 됐다). 평균만 둘째 자리.
   const pr = (v, d = 4) => (v >= 1e4 ? (v / 1e4).toFixed(d).replace(/\.?0+$/, '') + '억' : Math.round(v).toLocaleString() + '만');
   const ymTxt = d => `${d.slice(0, 4)}.${d.slice(5, 7)}`;
@@ -1951,7 +1960,8 @@ async function drawTradeList() {
       <div><small>보이는 거래</small><b>${shown.length.toLocaleString()}건</b><span></span></div></div>
     <div class="tl-f"><span class="seg">${tab(tl.k === 'all', 'data-k="all"', '전체')}${tab(tl.k === 'S', 'data-k="S"', '매매')}${tab(tl.k === 'J', 'data-k="J"', '전세')}</span>
       <select class="tl-ar">${opt('sel', `${TONLY ? '기본' : '고른'} 평형 ${esc(it.ar + '㎡' + (it.tn ? ' ' + it.tn : ''))}`, tl.ar === 'sel')}${opt('', '모든 면적', tl.ar == null)}${arOpts}</select>
-      <select class="tl-y">${opt('', '전체 연도', !tl.year)}${years.map(y => opt(y, y + '년', y === tl.year)).join('')}</select></div>
+      <select class="tl-y">${opt('', '전체 연도', !tl.year)}${years.map(y => opt(y, y + '년', y === tl.year)).join('')}</select>
+      ${dongs.length ? `<select class="tl-d">${opt('', '전체 동', !tl.dong)}${dongs.map(g => opt(g, g + '동', g === tl.dong)).join('')}</select>` : ''}</div>
     ${tl.year ? '' : `<div class="tl-yr"><span>연도 바로가기</span>${[...new Set(shown.map(t => t[0].slice(0, 4)))].map(y => `<button type="button" data-y="${y}">${y}</button>`).join('')}</div>`}
     <div class="tl-b">${body || '<div class="none" style="padding:16px">거래 없음</div>'}<button class="tl-more"></button></div>`;
   const listEl = box.querySelector('.tl-b'), moreEl = box.querySelector('.tl-more');
@@ -1964,11 +1974,12 @@ async function drawTradeList() {
   listEl.onscroll = fillList;
   fillList();
   box.querySelector('.tl-x').onclick = () => { $('#tl').style.display = 'none'; };
-  box.querySelectorAll('[data-i]').forEach(b => b.onclick = () => { tl.i = +b.dataset.i; tl.ar = 'sel'; tl.t = null; tl.year = ''; drawTradeList(); });
+  box.querySelectorAll('[data-i]').forEach(b => b.onclick = () => { tl.i = +b.dataset.i; tl.ar = 'sel'; tl.t = null; tl.year = ''; tl.dong = ''; drawTradeList(); });
   box.querySelectorAll('[data-k]').forEach(b => b.onclick = () => { tl.k = b.dataset.k; if (TONLY) { try { localStorage.setItem(TL_KIND_KEY, tl.k); } catch (e) {} } drawTradeList(); });
   box.querySelector('.tl-ar').onchange = e => { const [v, k] = e.target.value.split('|'); tl.ar = v === 'sel' ? 'sel' : v === '' ? null : +v; tl.t = k || null; drawTradeList(); };
   // 연도 바로가기 버튼은 스크롤 위치가 어긋나 폐기(2026-12-02 사용자 "이럴거면 연도 필터는 유지") — 선택 상자 필터 유지
   box.querySelector('.tl-y').onchange = e => { tl.year = e.target.value; drawTradeList(); };
+  const dsel = box.querySelector('.tl-d'); if (dsel) dsel.onchange = e => { tl.dong = e.target.value; drawTradeList(); };
   // 연도 바로가기(2026-12-02): 필터와 별개로 목록은 그대로 두고 그 해의 가장 최근 달로 스크롤. 안 그린 해면 나올 때까지 더 그린 뒤 이동.
   //   ⚠ 달 머리(.tl-g)는 sticky 라 위치를 재면 붙은 자리로 나온다(첫 시도가 어긋난 원인) — 머리 다음의 거래 줄(.tl-r) 기준으로 계산한다.
   box.querySelectorAll('[data-y]').forEach(b => b.onclick = () => {
