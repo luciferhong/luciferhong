@@ -12389,20 +12389,12 @@
       // 단지 경계 색상: 고정 6색 팔레트 + 인접 단지 색 회피(탐욕 그래프 채색).
       // 인접(경계 bbox가 서로 45m 이내)한 단지끼리는 절대 같은 색이 안 나오게 보장.
       // 녹색 계열(hue 55~170°)은 지도 배경(공원/산)과 혼동돼 팔레트에서 제외.
-      // 자주색(hue 320) 제거 → 5색. 200·230은 둘 다 '파랑 계열'로 묶어 인접 금지.
-      const __PARCEL_HUES = [0, 35, 200, 230, 275];
-      const __PARCEL_PALETTE = __PARCEL_HUES.map((h) => __hslToHex(h, 0.68, 0.48));
-      // 색 계열(family): 비슷한 색끼리 같은 라벨 → 인접 시 같은 계열 회피
-      function __hueFamily(h) {
-        if (h < 25) return "red";
-        if (h < 60) return "orange";
-        if (h >= 55 && h < 175) return "green"; // (팔레트엔 없지만 일반화)
-        if (h >= 175 && h < 255) return "blue"; // 200·230 → 파랑 한 계열
-        return "purple"; // 255~ 보라/자주
-      }
-      const __PARCEL_FAM = __PARCEL_HUES.map(__hueFamily); // ['red','orange','blue','blue','purple']
+      // 팔레트·계열은 아래 상수(5색 5계열).
+      // 2026-12-23 사용자 확정: "빈티지(탁한 파스텔) 따뜻한 기운" 5색 — 벽돌·황토·하늘청·라벤더·분홍. 색마다 계열이 달라 5계열.
+      const __PARCEL_PALETTE = ["#C47773", "#C99E6A", "#7CA2BA", "#988BB5", "#BE8AA5"];
+      const __PARCEL_FAM = ["red", "gold", "blue", "purple", "pink"]; // 팔레트 순서와 같은 계열 라벨
       const __PARCEL_FAM_OF = new Map(__PARCEL_PALETTE.map((c, i) => [c, __PARCEL_FAM[i]]));
-      const __PARCEL_FAM_ORDER = __PARCEL_FAM.filter((f, i) => __PARCEL_FAM.indexOf(f) === i);
+      const __PARCEL_FAM_ORDER = __PARCEL_FAM.slice();
       const __PARCEL_ADJ_M = 100; // bbox 선필터 반경(소프트 계열회피 반경을 덮도록 넉넉히)
       const __parcelBBoxes = new Map(); // aptId -> [minLng,minLat,maxLng,maxLat]
 
@@ -12467,7 +12459,53 @@
         return best;
       }
 
-      // 인접 단지가 쓰지 않는 팔레트 색을 배정(탐욕). 이미 그려진 이웃 색만 회피.
+      // 단지 id → 지금 화면에 그려진 폴리곤 배열(자동표시 또는 클릭 선택)
+      function __parcelPolysOf(id) {
+        id = String(id);
+        if (__parcelAutoPolys.has(id)) return __parcelAutoPolys.get(id);
+        if (String(__parcelAptId) === id) return __parcelPolygons;
+        return [];
+      }
+      // 실제 폴리곤 30m 이내 이웃(이미 색이 있는 단지만) id 목록
+      function __parcelHardNbrs(id, bb, rings) {
+        const out = [];
+        __parcelColors.forEach((col, id2) => {
+          if (id2 === id) return;
+          const bb2 = __parcelBBoxes.get(id2);
+          if (!bb2 || __parcelBBoxGapM(bb, bb2) > __PARCEL_ADJ_REAL) return;
+          const r2 = __parcelRings.get(id2);
+          const d = !r2 ? __parcelBBoxGapM(bb, bb2) : __parcelRingsGapM(rings, r2, __PARCEL_ADJ_REAL);
+          if (d <= __PARCEL_ADJ_REAL) out.push(id2);
+        });
+        return out;
+      }
+      // 재배정(2026-12-23): 고를 색이 이웃과 겹치면 ①다른 계열의 빈 색 ②이웃 1개를 다른 색으로 옮겨 이 색을 비운다.
+      //   (4계열 탐욕만으론 이웃이 6개인 단지에서 같은 색이 나왔다 — 자양10차/8차. 색 추가 없이 해결)
+      function __parcelRepairColor(id, bb, rings, best, famNbr) {
+        const nbrs = __parcelHardNbrs(id, bb, rings);
+        const used = new Set(nbrs.map((n) => __parcelColors.get(n)));
+        if (!used.has(best)) return best;
+        const famCost = (c) => famNbr.get(__PARCEL_FAM_OF.get(c)) || 0;
+        const free = __PARCEL_PALETTE.filter((c) => !used.has(c)).sort((a, b) => famCost(a) - famCost(b));
+        if (free.length) return free[0];
+        const cands = __PARCEL_PALETTE.slice().sort((a, b) => famCost(a) - famCost(b));
+        for (const c of cands) {
+          const blockers = nbrs.filter((n) => __parcelColors.get(n) === c);
+          if (blockers.length !== 1) continue;
+          const w = blockers[0];
+          const wbb = __parcelBBoxes.get(w), wr = __parcelRings.get(w);
+          if (!wbb || !wr) continue;
+          const wUsed = new Set(__parcelHardNbrs(w, wbb, wr).filter((n) => n !== id).map((n) => __parcelColors.get(n)));
+          const alt = __PARCEL_PALETTE.find((d) => d !== c && !wUsed.has(d));
+          if (!alt) continue;
+          __parcelColors.set(w, alt);
+          __parcelPolysOf(w).forEach((p) => p.setOptions({ fillColor: alt, strokeColor: alt }));
+          return c;
+        }
+        return best; // 정말 방법이 없을 때만(5~6개가 서로 맞닿은 드문 곳) 겹침 허용
+      }
+
+      // 인접 단지가 쓰지 않는 팔레트 색을 배정(탐욕). 이미 그려진 이웃 색만 회피. 겹치면 재배정.
       function __pickParcelColor(aptId, features) {
         const id = String(aptId);
         const bb = __parcelFeatsBBox(features);
@@ -12517,7 +12555,8 @@
           const key = [colNbr.get(c) || 0, gc.get(c) || 0];
           if (key[0] < bestKey[0] || (key[0] === bestKey[0] && key[1] < bestKey[1])) { bestKey = key; best = c; }
         });
-        return best || __PARCEL_PALETTE[0];
+        if (!(colNbr.get(best) > 0)) return best || __PARCEL_PALETTE[0];
+        return __parcelRepairColor(id, bb, rings, best || __PARCEL_PALETTE[0], famNbr);
       }
 
       function __parcelClear() {
