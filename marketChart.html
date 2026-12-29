@@ -71,6 +71,7 @@
     <label>지역 <select id="region"></select></label>
     <span id="sggNote" style="font-size:12px;opacity:.85" hidden></span>
     <label>기간 <select id="y0" aria-label="시작 연도"></select> ~ <select id="y1" aria-label="종료 연도"></select></label>
+    <label>지수 기준 <select id="b0" aria-label="기준 연도"></select>년 <select id="b1" aria-label="기준 월"></select>월 = 100</label>
     <button id="helpBtn">설명</button>
     <button id="polBtn">정책</button>
     <span class="note">휠: 확대·축소 · Shift+드래그: 확대한 구간 좌우 이동 · 드래그: 구간 변화량과 구간 확대 · 해제는 Esc 또는 클릭</span>
@@ -98,7 +99,7 @@
     <h2>값은 어떻게 나온 것인가</h2>
 
     <h3>매매지수 · 전세지수</h3>
-    <p>KB국민은행이 표본 아파트의 가격을 매달 조사해 만든 <b>상대값</b>입니다. 2026년 1월을 100으로 놓습니다. 90이면 그때가 2026년 1월보다 10% 낮았다는 뜻입니다.</p>
+    <p>KB국민은행이 표본 아파트의 가격을 매달 조사해 만든 <b>상대값</b>입니다. 위쪽 '지수 기준'에서 고른 달(처음에는 2017년 1월)을 100으로 놓습니다. 90이면 그때가 기준 달보다 10% 낮았다는 뜻입니다.</p>
 
     <h3>정책 시점</h3>
     <p>매매지수 선 위의 점은 부동산 대책이 <b>발표된 달</b>(대책 이름이 없는 정책은 시행된 달)입니다(<b style="color:#d32f2f">●</b> 규제, <b style="color:#178a50">●</b> 완화). 점에 마우스를 올리면 그 달의 정책이 나옵니다. 2006년부터이며, 매매지수를 켜야 보입니다.</p>
@@ -112,7 +113,7 @@
     고정형과 변동형이 섞여 있고, 보험사·상호금융 대출은 빠집니다. 개인이 받는 금리는 신용도와 우대조건에 따라 다릅니다.</p>
 
     <h3>통화량 M2</h3>
-    <p>현금, 요구불예금, 수시입출식 예금, MMF, 만기 2년 미만 예·적금과 금융상품 등을 합친 <b>광의통화</b>의 월평균 잔액(원계열)입니다.<br>
+    <p>현금, 요구불예금, 수시입출식 예금, MMF, 만기 2년 미만 예·적금과 금융상품 등을 합친 <b>광의통화</b>의 월평균 잔액(원계열)입니다. 차트에는 매매·전세지수와 같은 기준 달(<b>= 100</b>)의 지수로 나타냅니다. (해당 월 M2 ÷ 기준 달 M2 × 100)<br>
     2025년 12월 개편에서 ETF 등 수익증권이 빠졌습니다.</p>
 
     <h3>공급물량</h3>
@@ -154,7 +155,7 @@ const ITEMS = [
   ['base', '기준금리', '#4a3aa7', 'pct', [5, 3]],
   ['mortgage', '주택담보대출 금리', '#e34948', 'pct', [5, 3]],
   ['jeonse', '전세자금대출 금리', '#1baf7a', 'pct'],
-  ['m2', '통화량 M2(조원)', '#52514e', 'm2', [2, 2]],
+  ['m2', '통화량 M2 (지수)', '#52514e', 'idx', [2, 2]],
   ['sup', '공급(월) 진한=입주·준공, 연한=예정', '#b9c9de', 'sup'],
   ['vol', '매매 거래량(월, 신고일)', '#e87ba4', 'sup']
 ];
@@ -165,6 +166,10 @@ const keyOf = it => it[4]
   ? `<i class="key dash" style="border-color:${it[2]}"></i>`
   : `<i class="key" style="background:${it[2]}${it[3] === 'sup' ? ';height:8px' : ''}"></i>`;
 
+// 지수 기준 달(= 100). 사용자가 위쪽에서 바꾼다
+let baseYM = /^\d{6}$/.test(localStorage.getItem('marketChart_base') || '') ? localStorage.getItem('marketChart_base') : '201701';
+const saveBase = () => { localStorage.setItem('marketChart_base', baseYM); syncBase(); };
+function syncBase() { $('b0').value = baseYM.slice(0, 4); $('b1').value = String(+baseYM.slice(4)); }
 let D, months = [], series = {}, supply = null, volume = null, chart = null, hover = null;
 // 차트는 항상 이 달부터(그 앞은 보여 주지 않는다)
 const FIRST = '200601';
@@ -258,14 +263,23 @@ function build() {
   hover = null;
 
   const at = src => months.map(k => src[k] ?? null);
+  // 지수 기준 달 = 100 으로 다시 맞춘다(고른 달 값이 없으면 그 선은 비운다)
+  const lastOf = src => Object.keys(src).filter(k => src[k] != null).sort().pop();
+  const saleSrc = own?.sale || D.sale[KB_KEY[region] || region], rentSrc = own?.rent || D.rent[KB_KEY[region] || region];
+  const m2Raw = k => D.m2.new[k] ?? D.m2.old[k];
+  const m2Src = {}; months.forEach(k => { m2Src[k] = m2Raw(k); });
+  const lastBase = [lastOf(saleSrc), lastOf(m2Src)].sort()[0];
+  if (baseYM > lastBase) { baseYM = lastBase; saveBase(); }
+  const rebase = src => { const b = src[baseYM]; return months.map(k => b == null || src[k] == null ? null : src[k] / b * 100); };
 
   series = {
-    sale: at(own?.sale || D.sale[KB_KEY[region] || region]),
-    rent: at(own?.rent || D.rent[KB_KEY[region] || region]),
+    sale: rebase(saleSrc),
+    rent: rebase(rentSrc),
     base: at(D.rate.base),
     mortgage: at(D.rate.mortgage),
     jeonse: at(D.rate.jeonse),
-    m2: months.map(k => { const v = D.m2.new[k] ?? D.m2.old[k]; return v == null ? null : v / 1000; }),
+    m2: rebase(m2Src),
+    m2won: months.map(k => m2Src[k] == null ? null : m2Src[k] / 1000),   // 조원(표시용)
     sup: at(supply || {}),
     vol: at(volume || {})
   };
@@ -373,9 +387,8 @@ function draw() {
             }
           }
         },
-        idx: axis('KB 지수 (2026.01=100)', 'left', used.has('idx')),
+        idx: axis(`지수 (${baseYM.slice(0, 4)}.${baseYM.slice(4)}=100)`, 'left', used.has('idx')),
         pct: axis('금리 %', used.has('idx') ? 'right' : 'left', used.has('pct')),
-        m2: axis('M2 (조원)', 'right', used.has('m2'), { beginAtZero: true }),
         // 선을 가리지 않게 막대는 아래쪽에만
         sup: axis(picks.has('vol') ? (picks.has('sup') ? '공급(세대) · 거래량(호)' : '거래량(호)') : '공급(세대)', 'right', used.has('sup'),
           { min: 0, suggestedMax: cntMax * 2.2 || 1 })
@@ -451,8 +464,8 @@ function readout() {
   if (i == null || drag) { tip.style.display = 'none'; return; }
   const text = k => {
     if (k === 'sup' || k === 'vol') return series[k][i] == null ? '–' : num(series[k][i], 0);
-    if (k === 'm2') return series.m2[i] == null ? '–' : num(series.m2[i], 0) + '조';
-    return num(series[k][i], k === 'sale' || k === 'rent' ? 1 : 2);
+    if (k === 'm2') return series.m2[i] == null ? '–' : `${num(series.m2[i], 1)} (${num(series.m2won[i], 0)}조원)`;
+    return num(series[k][i], k === 'sale' || k === 'rent' || k === 'm2' ? 1 : 2);
   };
   tip.innerHTML = `<div><b>${label(months[i])}</b></div>` +
     ITEMS.filter(it => picks.has(it[0])).map(it => `<div>${keyOf(it)}${it[1]}<b class="v">${text(it[0])}</b></div>`).join('') +
@@ -491,12 +504,13 @@ function delta() {
     while (j > i && series[k][j] == null) j--;
     const v0 = series[k][i], v1 = series[k][j];
     if (v0 == null || i === j) return head + '<td colspan="3">자료 없음</td></tr>';
-    const rate = it[3] === 'pct', d = rate ? 2 : k === 'm2' ? 0 : 1;
+    const rate = it[3] === 'pct', d = rate ? 2 : 1;
     const change = rate ? signed(v1 - v0, 2) + '%p'
-      : `${signed(v1 - v0, d)}${k === 'm2' ? '조' : ''} (${signed((v1 / v0 - 1) * 100, 1)}%)`;
+      : `${signed(v1 - v0, d)} (${signed((v1 / v0 - 1) * 100, 1)}%)`;
+    const won = k === 'm2' && series.m2won[i] != null && series.m2won[j] != null ? `<td style="color:#666">${num(series.m2won[i], 0)}조 → ${num(series.m2won[j], 0)}조원</td>` : '';
     // 자료가 구간보다 짧으면 실제로 비교한 달을 적는다
     const short = i !== a || j !== b ? `<td style="color:#888">${label(months[i])}~${label(months[j])}</td>` : '';
-    return head + `<td>${num(v0, d)}</td><td>→ ${num(v1, d)}</td><td><b>${change}</b></td>${short}</tr>`;
+    return head + `<td>${num(v0, d)}</td><td>→ ${num(v1, d)}</td><td><b>${change}</b></td>${won}${short}</tr>`;
   });
   box.innerHTML = `<h3><span>${label(months[a])} → ${label(months[b])} (${b - a}개월)</span><span><button id="zsel">이 구간 확대</button> <button id="clr">닫기</button></span></h3><table>${rows.join('')}</table>`;
   box.style.display = 'block';
@@ -512,6 +526,9 @@ function setView(a, b) {
   a = Math.max(0, Math.min(all - span, Math.round(a)));
   view = span >= all ? null : { a, b: a + span };
   sel = null; hover = null; tipSpot = null;
+  // 마지막으로 본 기간을 기억한다(전체를 보면 기록을 지운다)
+  if (view) localStorage.setItem('marketChart_view', months[view.a] + ',' + months[view.b]);
+  else localStorage.removeItem('marketChart_view');
   draw(); delta(); readout();
 }
 // f < 1 확대, f > 1 축소. at 은 화면에서 제자리에 두는 달
@@ -655,8 +672,16 @@ fetch('https://sise-cloud.luciferhong.com/pub/market', { cache: 'no-store' }).th
   $('region').innerHTML = SIDOS.map(n => `<option>${n}</option>`).join('');
   $('region').value = '서울';
   $('region').onchange = build;
+  $('b0').innerHTML = Array.from({ length: +NOW.slice(0, 4) - 2006 + 1 }, (_, n) => `<option>${2006 + n}</option>`).join('');
+  $('b1').innerHTML = Array.from({ length: 12 }, (_, n) => `<option>${n + 1}</option>`).join('');
+  syncBase();
+  $('b0').onchange = $('b1').onchange = () => { baseYM = ym($('b0').value, $('b1').value); saveBase(); build(); };
   bind();
   build();
+  // 지난번에 보던 기간 복원(지수 기준 달은 build 가 저장값을 쓴다. 처음 열면 2017.01)
+  const sv = (localStorage.getItem('marketChart_view') || '').split(',');
+  const va = months.indexOf(sv[0]), vb = months.indexOf(sv[1]);
+  if (va >= 0 && vb > va) setView(va, vb);
 }).catch(e => { document.querySelector('.bar .note').textContent = '자료를 불러오지 못했습니다: ' + e.message; });
 </script>
 </body>
